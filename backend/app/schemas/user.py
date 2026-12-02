@@ -19,6 +19,7 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from app.core.constants import (
+    DELETE_ACCOUNT_PASSWORD_MAX_LENGTH,
     PASSWORD_MIN_LENGTH,
     USERNAME_MAX_LENGTH,
     USERNAME_MIN_LENGTH,
@@ -73,6 +74,7 @@ class UserRead(BaseModel):
         username: Display name.
         email: Email address.
         is_active: Whether the user account is active.
+        provider: Sign-in method: ``"local"`` (password) or an OAuth provider.
         created_at: UTC timestamp of account creation.
     """
 
@@ -98,11 +100,22 @@ class UserRead(BaseModel):
         description="Whether this user account is currently active.",
         examples=[True],
     )
+    provider: str = Field(
+        default="local",
+        description="Sign-in method: 'local' for password accounts, otherwise the OAuth provider name.",
+        examples=["local", "google"],
+    )
     created_at: AwareDatetime = Field(
         ...,
         description="UTC timestamp of account creation.",
         examples=["2024-03-15T09:30:00Z"],
     )
+
+    @field_validator("provider", mode="before")
+    @classmethod
+    def default_none_provider(cls, value: object) -> object:
+        """Coalesce ``None`` (e.g. from unpersisted ORM instances) to ``'local'``."""
+        return "local" if value is None else value
 
 
 class UserUpdate(BaseModel):
@@ -126,6 +139,32 @@ class UserUpdate(BaseModel):
         default=None,
         description="Updated email address. Omit to leave unchanged.",
         examples=["newalice@example.com", None],
+    )
+
+
+class DeleteAccountRequest(BaseModel):
+    """Request body confirming the permanent deletion of the caller's account.
+
+    Local accounts must supply ``password``. Accounts created through an
+    OAuth provider must supply ``confirm`` containing their exact username.
+    The field that does not apply to the user's provider is ignored.
+
+    Attributes:
+        password: Current password (local accounts only).
+        confirm: Exact username typed by the user (OAuth accounts only).
+    """
+
+    password: str | None = Field(
+        default=None,
+        max_length=DELETE_ACCOUNT_PASSWORD_MAX_LENGTH,
+        description="Current password. Required for local (password) accounts.",
+        examples=["correct-horse-battery-staple", None],
+    )
+    confirm: str | None = Field(
+        default=None,
+        max_length=USERNAME_MAX_LENGTH,
+        description="Exact, case-sensitive username. Required for OAuth accounts.",
+        examples=["alice", None],
     )
 
 

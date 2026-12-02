@@ -170,12 +170,16 @@ export const oidcExchangeApiV1AuthOidcExchangePost = <ThrowOnError extends boole
 /**
  * Delete Current User Account
  *
- * Permanently delete the currently authenticated user's account and all associated data (trading accounts, trades). **This operation is irreversible.** After deletion, any existing access or refresh tokens for this user will be rejected by the API.
+ * Permanently delete the currently authenticated user's account and all associated data (portfolios, trading accounts, trades, notes, playbooks, check-ins, settings, API tokens and uploaded files). The request body confirms the intent: local accounts send their current ``password``, OAuth accounts send their exact username as ``confirm``. A wrong password returns 403 (not 401) so the client does not mistake it for an expired session. **This operation is irreversible.** The ``refresh_token`` cookie is cleared and any existing access or refresh token is rejected afterwards.
  */
-export const deleteMeApiV1UsersMeDelete = <ThrowOnError extends boolean = false>(options?: Options<DeleteMeApiV1UsersMeDeleteData, ThrowOnError>) => (options?.client ?? client).delete<DeleteMeApiV1UsersMeDeleteResponses, DeleteMeApiV1UsersMeDeleteErrors, ThrowOnError>({
+export const deleteMeApiV1UsersMeDelete = <ThrowOnError extends boolean = false>(options: Options<DeleteMeApiV1UsersMeDeleteData, ThrowOnError>) => (options.client ?? client).delete<DeleteMeApiV1UsersMeDeleteResponses, DeleteMeApiV1UsersMeDeleteErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
     url: '/api/v1/users/me',
-    ...options
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
 });
 
 /**
@@ -939,7 +943,7 @@ export const previewImportApiV1PortfoliosPortfolioIdImportsPreviewPost = <ThrowO
 /**
  * Fresh-start: reset account and re-import from scratch
  *
- * Destructive operation — deletes ALL ``LogicalExecution`` and ``Trade`` rows for the specified account, then processes the uploaded file. BrokerRawTransactions are never deleted. Suppressed BRTs remain suppressed and are skipped during re-import. The entire operation runs in a single DB transaction — any error rolls back all changes. The accepted file format is determined by the account type: IBKR accepts XML (Flex Query), Schwab accepts JSON.
+ * Destructive operation — deletes ALL ``LogicalExecution``, ``Trade`` and ``BrokerRawTransaction`` rows for the specified account, then processes the uploaded file. The entire operation runs in a single DB transaction — any error rolls back all changes. The accepted file format is determined by the account type: IBKR accepts XML (Flex Query), Schwab accepts JSON, GENERIC accepts Trade Sensei Execution Format v1 JSON or CSV. Because the account is emptied, a recorded generic ID strategy is released as well, so the uploaded file may switch between external_id and fingerprint identity.
  */
 export const freshStartImportApiV1PortfoliosPortfolioIdImportsAccountIdFreshStartPost = <ThrowOnError extends boolean = false>(options: Options<FreshStartImportApiV1PortfoliosPortfolioIdImportsAccountIdFreshStartPostData, ThrowOnError>) => (options.client ?? client).post<FreshStartImportApiV1PortfoliosPortfolioIdImportsAccountIdFreshStartPostResponses, FreshStartImportApiV1PortfoliosPortfolioIdImportsAccountIdFreshStartPostErrors, ThrowOnError>({
     ...formDataBodySerializer,

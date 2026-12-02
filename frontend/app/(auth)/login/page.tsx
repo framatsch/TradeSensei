@@ -14,6 +14,7 @@
  */
 
 import { Suspense } from "react";
+import { AccountDeletedBanner } from "@/components/auth/AccountDeletedBanner";
 import { LoginForm } from "@/components/auth/LoginForm";
 import { OAuthErrorBanner } from "@/components/auth/OAuthErrorBanner";
 import { PasswordResetSuccessBanner } from "@/components/auth/PasswordResetSuccessBanner";
@@ -32,6 +33,11 @@ export default function LoginPage() {
         {/* Password reset success notice */}
         <Suspense>
           <PasswordResetSuccessBanner />
+        </Suspense>
+
+        {/* Account deletion notice — shown after self-deletion */}
+        <Suspense>
+          <AccountDeletedBanner />
         </Suspense>
 
         {/* OAuth error banner — shown when redirected back from a failed OAuth flow */}

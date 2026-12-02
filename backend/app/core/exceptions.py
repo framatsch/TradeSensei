@@ -70,6 +70,14 @@ class InvalidCredentialsError(Exception):
     """Raised when a login attempt supplies incorrect credentials."""
 
 
+class AccountDeletionCredentialsError(Exception):
+    """Raised when the password confirming an account deletion is wrong or missing."""
+
+
+class AccountDeletionConfirmationError(Exception):
+    """Raised when the typed username confirming an account deletion does not match."""
+
+
 class AccountNotFoundError(Exception):
     """Raised when an account cannot be found for the requesting user."""
 

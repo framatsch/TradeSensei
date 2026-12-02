@@ -136,6 +136,7 @@ class User(Base):
     trades: Mapped[list["Trade"]] = relationship(
         "Trade",
         back_populates="user",
+        cascade="all, delete-orphan",
     )
     saved_trade_filters: Mapped[list["SavedTradeFilter"]] = relationship(
         "SavedTradeFilter",

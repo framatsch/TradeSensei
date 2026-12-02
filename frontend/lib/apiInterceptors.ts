@@ -22,6 +22,10 @@ let isRefreshing = false;
 let refreshPromise: Promise<string | null> | null = null;
 
 async function handleUnauthorized(response: Response) {
+  // A deliberate logout (e.g. account deletion) already navigates to its own
+  // login URL. Requests still in flight must not override it with a bare /login.
+  if (useAuthStore.getState().postLogoutPath) return;
+
   if (
     response?.status === 401 &&
     window.location.pathname !== "/login" &&
@@ -54,7 +58,7 @@ async function handleUnauthorized(response: Response) {
     }
 
     const newToken = await refreshPromise;
-    if (!newToken) {
+    if (!newToken && !useAuthStore.getState().postLogoutPath) {
       redirectingToLogin = true;
       useAuthStore.getState().logout();
       window.location.href = "/login";

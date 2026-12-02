@@ -19,17 +19,38 @@ All endpoints require a valid Bearer token.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_session_with_rls
-from app.core.exceptions import UserAlreadyExistsError, UserNotFoundError
+from app.core.exceptions import (
+    AccountDeletionConfirmationError,
+    AccountDeletionCredentialsError,
+    UserAlreadyExistsError,
+    UserNotFoundError,
+)
 from app.models.user import User
 from app.schemas.common import ResponseEnvelope
-from app.schemas.user import UserRead, UserSettingsRead, UserSettingsUpdate, UserUpdate
+from app.schemas.user import DeleteAccountRequest, UserRead, UserSettingsRead, UserSettingsUpdate, UserUpdate
+from app.services.pat_service import PersonalAccessTokenService
 from app.services.user_service import UserService
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+def _get_forwarded_for(request: Request) -> str | None:
+    """Return the originating client IP from ``X-Forwarded-For``, if present.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        The first address in the header, or ``None``.
+    """
+    forwarded_for = request.headers.get("x-forwarded-for")
+    if not forwarded_for:
+        return None
+    return forwarded_for.split(",")[0].strip()
 
 
 def _get_service(
@@ -192,38 +213,70 @@ async def update_settings(
     summary="Delete Current User Account",
     description=(
         "Permanently delete the currently authenticated user's account and all "
-        "associated data (trading accounts, trades). "
-        "**This operation is irreversible.** "
-        "After deletion, any existing access or refresh tokens for this user "
-        "will be rejected by the API."
+        "associated data (portfolios, trading accounts, trades, notes, playbooks, "
+        "check-ins, settings, API tokens and uploaded files). "
+        "The request body confirms the intent: local accounts send their current "
+        "``password``, OAuth accounts send their exact username as ``confirm``. "
+        "A wrong password returns 403 (not 401) so the client does not mistake it "
+        "for an expired session. "
+        "**This operation is irreversible.** The ``refresh_token`` cookie is cleared "
+        "and any existing access or refresh token is rejected afterwards."
     ),
-    response_description=("No content — the account and all associated data have been deleted."),
+    response_description="No content — the account and all associated data have been deleted.",
     responses={
         204: {"description": "User account and all associated data deleted."},
         401: {"description": "Missing or invalid Bearer token."},
+        403: {"description": "Wrong or missing password (code ``INVALID_CREDENTIALS``)."},
+        422: {"description": "Missing body, or typed username mismatch (code ``CONFIRMATION_MISMATCH``)."},
     },
 )
 async def delete_me(
+    payload: DeleteAccountRequest,
+    request: Request,
+    response: Response,
     current_user: Annotated[User, Depends(get_current_user)],
     service: Annotated[UserService, Depends(_get_service)],
 ) -> None:
     """Delete the current user's account and all owned data.
 
-    Cascades the deletion to all trading accounts and trades that belong
-    to this user. The operation commits atomically — either all data is
-    removed or none is.
-
     Args:
+        payload: Confirmation payload (``password`` or ``confirm``).
+        request: Incoming request, used for audit metadata.
+        response: Response used to clear the refresh-token cookie.
         current_user: Injected authenticated user ORM instance.
         service: Injected user service.
 
     Raises:
+        HTTPException: 403 if a local user's password is wrong or missing.
         HTTPException: 404 if the user is not found.
+        HTTPException: 422 if an OAuth user's typed username does not match.
     """
+    audit_context = PersonalAccessTokenService.build_audit_context(
+        method=request.method,
+        path=request.url.path,
+        ip_address=request.client.host if request.client else None,
+        forwarded_for=_get_forwarded_for(request),
+        user_agent=request.headers.get("user-agent"),
+    )
     try:
-        await service.delete_user(current_user)
+        await service.delete_user(current_user, payload, audit_context=audit_context)
+    except AccountDeletionCredentialsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "INVALID_CREDENTIALS", "message": "Incorrect password."},
+        ) from exc
+    except AccountDeletionConfirmationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"code": "CONFIRMATION_MISMATCH", "message": "Confirmation does not match your username."},
+        ) from exc
     except UserNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found.",
         ) from exc
+    # Same attributes as the cookie set at login/logout in app/api/v1/auth.py.
+    response.delete_cookie(key="refresh_token", httponly=True, secure=True, samesite="strict", path="/")
+
+
+delete_me.audit_metadata = {"skip_audit": True}  # type: ignore[attr-defined]

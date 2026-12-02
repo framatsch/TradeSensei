@@ -22,6 +22,8 @@ import { toast } from "react-hot-toast";
 import { useTheme } from "next-themes";
 import type { Theme } from "@/lib/types";
 import { clearCacheApiV1MarketDataCacheDelete } from "@/lib/api";
+import { useCurrentUser } from "@/hooks/useAuth";
+import { DELETED_DATA_ITEMS, DeleteAccountDialog } from "@/components/settings/DeleteAccountDialog";
 
 // ─── Theme selector ────────────────────────────────────────────────────────
 
@@ -64,6 +66,12 @@ const THEME_OPTIONS: { value: Theme; label: string; icon: React.ReactNode }[] = 
   },
 ];
 
+function formatAuthProvider(provider: string | undefined): string {
+  if (!provider || provider === "local") return "Password";
+  if (provider.toLowerCase() === "oidc") return "OIDC";
+  return provider.charAt(0).toUpperCase() + provider.slice(1);
+}
+
 export function GeneralSettings() {
   const { data: settings, isLoading } = useSettings();
   const { mutateAsync: updateSettings } = useUpdateSettings();
@@ -80,6 +88,9 @@ export function GeneralSettings() {
 
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const { data: currentUser } = useCurrentUser();
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
 
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [isClearingCache, setIsClearingCache] = useState(false);
@@ -356,6 +367,48 @@ export function GeneralSettings() {
           </button>
         </div>
       </div>
+
+      <section
+        aria-labelledby="danger-zone-heading"
+        className="solid-card space-y-3 border border-danger/40 p-4"
+      >
+        <h3 id="danger-zone-heading" className="text-lg font-medium text-danger">
+          Danger zone
+        </h3>
+        {currentUser && (
+          <p className="text-sm text-muted-foreground">
+            Signed in as <span className="font-mono text-foreground">{currentUser.username}</span> via{" "}
+            <span className="text-foreground">
+              {formatAuthProvider(currentUser.provider)}
+            </span>
+            .
+          </p>
+        )}
+        <p className="text-sm text-muted-foreground">
+          Deleting your account is permanent and cannot be undone. The following will be deleted:
+        </p>
+        <ul className="list-disc space-y-0.5 pl-5 text-sm text-foreground">
+          {DELETED_DATA_ITEMS.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          onClick={() => setShowDeleteAccount(true)}
+          disabled={!currentUser}
+          className="rounded-md border border-danger/30 bg-danger/10 px-4 py-2 text-sm font-medium text-danger hover:bg-danger/20 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          Delete my account
+        </button>
+      </section>
+
+      {showDeleteAccount && currentUser && (
+        <DeleteAccountDialog
+          username={currentUser.username}
+          provider={currentUser.provider ?? "local"}
+          onClose={() => setShowDeleteAccount(false)}
+        />
+      )}
 
       {showClearCacheConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80">

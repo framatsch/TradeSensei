@@ -94,6 +94,24 @@ When Quick Notes are enabled, tapping a card's notes badge opens the note input 
 - **Next cannot load more trades:** The page shows **Could not load the next trades. Please try again.** Stay on the current trade and retry **Next** after checking your connection.
 - **A reviewed trade no longer opens:** It may have been deleted or merged since the list loaded. Use **Back to Trades** to refresh the review set.
 
+## Delete your account
+
+You can permanently delete your own account in **Settings → General**, in the **Danger zone** card at the bottom.
+
+1. Open **Settings → General** and scroll to **Danger zone**.
+2. Click **Delete my account**.
+3. In the dialog, check the list of data that will be deleted: portfolios and trading accounts, trades and executions, journal notes and playbooks, daily check-ins, uploaded files and screenshots, settings and API tokens.
+4. Confirm:
+   - **Password sign-in:** enter your current password.
+   - **Google or other single sign-on:** type your username exactly as shown (capitalization matters).
+5. Click **Permanently delete account**. The button stays disabled until the input is valid.
+
+You are signed out and land on the sign-in page with the note "Your account has been deleted." This cannot be undone and there is no grace period, so export anything you need first.
+
+- **"Incorrect password."** The dialog stays open. Check the password and try again; you are still signed in.
+- **"Confirmation does not match your username."** Type the username exactly as shown in the dialog.
+- **Cancel** or **Esc** closes the dialog and clears what you typed.
+
 ## Import from other brokers
 
 Trade Sensei imports executions from any broker through the **Trade Sensei

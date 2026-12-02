@@ -145,6 +145,45 @@ No response body. The refresh token cookie is deleted.
 **Error responses:**
 - `401 Unauthorized` — Missing or invalid access token
 
+## Delete Account
+
+Permanently delete the authenticated user and all owned data (portfolios, trading accounts, trades, notes, playbooks, check-ins, settings, API tokens and uploaded files).
+
+**Endpoint:** `DELETE /api/v1/users/me`
+
+The request needs a JSON body that confirms the intent. Which field is used depends on how the account signs in:
+
+| Account | Body | Rule |
+|---------|------|------|
+| Local (`provider = "local"`) | `{"password": "<current password>"}` | Verified against the stored bcrypt hash |
+| OAuth (Google, OIDC) | `{"confirm": "<username>"}` | Must equal the username exactly (case-sensitive, untrimmed) |
+
+The field that does not apply to the account is ignored.
+
+```bash
+curl -X DELETE http://localhost:8000/api/v1/users/me \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"password": "<current password>"}'
+```
+
+**Response (204 No Content):** No body. The `refresh_token` cookie is cleared and every access or refresh token of the user is rejected afterwards.
+
+**Error responses:**
+- `401 Unauthorized` — Missing or invalid access token. Personal access tokens are **not** accepted on this endpoint.
+- `403 Forbidden` (`INVALID_CREDENTIALS`) — Local account: password wrong or missing. Nothing is deleted.
+- `422 Unprocessable Entity` — Body missing, or `CONFIRMATION_MISMATCH` for an OAuth account whose typed username does not match. Nothing is deleted.
+
+**Why 403 and not 401 for a wrong password:** the frontend treats every `401` as an expired session and answers it with a silent refresh followed by a logout. A wrong password must keep the user inside the confirmation dialog, so it uses `403`. (VisioTrade answers `401` here because its client tells the codes apart; this is the only intentional difference between the two apps.)
+
+**Limitation for OAuth accounts:** typing the username only confirms intent; it is not a second authentication factor. Anyone holding a valid access token and knowing the (visible) username can delete the account. There is no re-authentication with the provider, and no rate limit on the password check beyond what `/auth/token` has.
+
+**After the database commit** the backend makes a best-effort purge of the user's files in object storage (`daily-checkins/`, `trades/` and `playbooks/` under `<user_id>/`). A storage failure is logged as a warning and never reverts the deletion.
+
+**Audit:** `user.deleted` (204) and `user.delete_rejected` (403 or 422) are written to the audit log with user id and provider only, never the email, username, password or confirmation value.
+
+**Breaking change:** callers that sent `DELETE /api/v1/users/me` without a body now receive `422`.
+
 ---
 
 # Password Reset

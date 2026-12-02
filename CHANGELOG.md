@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [frontend] Added a **Danger zone** card at the end of Settings → General with a **Delete my account** dialog. Local accounts confirm with their password, OAuth accounts by typing their exact username. After deletion the user is signed out and lands on `/login?deleted=1` with a neutral notice.
+- [backend] Account self-deletion now removes the user's object-storage files (`daily-checkins/`, `trades/`, `playbooks/` under the user id) after the database commit (best effort; failures are logged and never revert the deletion), clears the `refresh_token` cookie, and writes the PII-free audit events `user.deleted` and `user.delete_rejected`.
+- [backend] `UserRead` (`GET`/`PATCH /api/v1/users/me`) now includes `provider` (`"local"` or the OAuth provider name) so the UI can pick the confirmation method.
+- [docs] Documented the delete-account contract in `docs/authentication.md` and `docs/api-usage.md`, and added a "Delete your account" section to `docs/user-guide.md`.
+
+### Changed
+- [backend] **BREAKING:** `DELETE /api/v1/users/me` now requires a JSON body: `{"password": "..."}` for local accounts or `{"confirm": "<username>"}` for OAuth accounts. A wrong password returns `403` (`INVALID_CREDENTIALS`), a username mismatch or missing body returns `422` (`CONFIRMATION_MISMATCH`), and nothing is deleted. Callers without a body now get `422`; `204` on success is unchanged.
+- [tests] E2E global teardown and the mobile trade-layout fixture now send the password when deleting their throwaway users.
+
 ## [1.22.0] - 2026-11-26
 
 ### Security

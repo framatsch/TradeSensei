@@ -83,6 +83,24 @@ USERNAME_MIN_LENGTH: int = 3
 USERNAME_MAX_LENGTH: int = 50
 """Maximum acceptable username length (characters)."""
 
+DELETE_ACCOUNT_PASSWORD_MAX_LENGTH: int = 1024
+"""Maximum accepted length of the password sent to confirm account deletion."""
+
+STORAGE_USER_PREFIXES: tuple[str, ...] = ("daily-checkins/", "trades/", "playbooks/")
+"""Object-storage key prefixes under which per-user files are stored (``<prefix><user_id>/``)."""
+
+STORAGE_DELETE_BATCH_SIZE: int = 1000
+"""Maximum number of keys accepted by one S3 ``delete_objects`` call."""
+
+STORAGE_INTERNAL_CONNECT_TIMEOUT_SECONDS: int = 5
+"""Connection timeout in seconds for backend-initiated S3 operations."""
+
+STORAGE_INTERNAL_READ_TIMEOUT_SECONDS: int = 10
+"""Read timeout in seconds for backend-initiated S3 operations."""
+
+STORAGE_INTERNAL_MAX_ATTEMPTS: int = 1
+"""Maximum total request attempts for backend-initiated S3 operations."""
+
 # ─── Account field sizes ──────────────────────────────────────────────────────
 
 ACCOUNT_NAME_MIN_LENGTH: int = 1

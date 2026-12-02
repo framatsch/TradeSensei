@@ -26,6 +26,27 @@ curl -X DELETE \
   -H "Authorization: Bearer <access_token>"
 ```
 
+## Delete Own Account
+
+Permanently delete the signed-in user and all owned data. The body confirms the intent.
+
+- Method: `DELETE`
+- Path: `/api/v1/users/me`
+- Auth: JWT access token only (personal access tokens get `401`)
+- Body (`DeleteAccountRequest`): `{"password": "..."}` for local accounts, `{"confirm": "<username>"}` for OAuth accounts
+- Returns `204` and clears the `refresh_token` cookie.
+- Returns `403` (`INVALID_CREDENTIALS`) for a wrong or missing local password. It is deliberately not `401`, because `401` means "session expired" to the frontend.
+- Returns `422` for a missing body or (`CONFIRMATION_MISMATCH`) a wrong typed username.
+
+```bash
+curl -X DELETE http://localhost:8000/api/v1/users/me \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"password": "<current password>"}'
+```
+
+See [authentication.md](authentication.md#delete-account) for the full contract and the OAuth limitation.
+
 ## Import UI Date Range (IBKR + Schwab)
 
 The frontend sync UI now uses one shared date-range control for both IBKR and

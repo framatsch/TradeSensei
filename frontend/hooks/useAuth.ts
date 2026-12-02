@@ -23,6 +23,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import {
+  deleteMeApiV1UsersMeDelete,
   getConfigApiV1AuthConfigGet,
   getMeApiV1UsersMeGet,
   getSettingsApiV1UsersMeSettingsGet,
@@ -32,6 +33,8 @@ import {
 import { useAuthStore } from "@/stores/authStore";
 import { resetInterceptors } from "@/lib/apiInterceptors";
 import { resolveHomeRoute } from "@/lib/homeRoute";
+import { extractApiError } from "@/lib/apiErrors";
+import type { DeleteAccountRequest } from "@/lib/api/index";
 import type {
   AuthConfigResponse,
   TokenResponse,
@@ -130,6 +133,45 @@ export function useLogout() {
       logout();
       queryClient.clear();
       router.push("/login");
+    },
+  });
+}
+
+// ─── Delete account ───────────────────────────────────────────────────────────
+
+const DELETED_LOGIN_PATH = "/login?deleted=1";
+
+/**
+ * Permanently delete the signed-in user's account.
+ *
+ * The backend answers a wrong password with 403 (not 401) so the global 401
+ * interceptor does not treat it as an expired session. On success the local
+ * session is cleared and the user lands on `/login?deleted=1`.
+ */
+export function useDeleteAccount() {
+  const logout = useAuthStore((s) => s.logout);
+  const queryClient = useQueryClient();
+  const router = useRouter();
+
+  return useMutation<void, Error, DeleteAccountRequest>({
+    mutationFn: async (body) => {
+      const { error, response } = await deleteMeApiV1UsersMeDelete({ body });
+      if (response?.ok) return;
+      if (response?.status === 403) throw new Error("Incorrect password.");
+      if (response?.status === 422) {
+        const detail = (error as { detail?: { code?: string } } | null | undefined)?.detail;
+        if (detail?.code === "CONFIRMATION_MISMATCH") {
+          throw new Error("Confirmation does not match your username.");
+        }
+      }
+      throw new Error(extractApiError(error, "Could not delete your account. Please try again."));
+    },
+    onSuccess: () => {
+      // Pass the target to the store: logout() empties the token, which makes
+      // the dashboard guard redirect to /login and would drop "?deleted=1".
+      logout(DELETED_LOGIN_PATH);
+      queryClient.clear();
+      router.replace(DELETED_LOGIN_PATH);
     },
   });
 }

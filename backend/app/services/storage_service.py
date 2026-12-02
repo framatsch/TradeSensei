@@ -13,6 +13,7 @@
 
 """Object storage service for presigned upload URLs."""
 
+import logging
 import re
 import uuid
 from datetime import UTC, datetime
@@ -23,7 +24,16 @@ from typing import Any
 import boto3
 
 from app.core.config import settings
+from app.core.constants import (
+    STORAGE_DELETE_BATCH_SIZE,
+    STORAGE_INTERNAL_CONNECT_TIMEOUT_SECONDS,
+    STORAGE_INTERNAL_MAX_ATTEMPTS,
+    STORAGE_INTERNAL_READ_TIMEOUT_SECONDS,
+    STORAGE_USER_PREFIXES,
+)
 from app.core.exceptions import ConfigurationError, UnsupportedContentTypeError
+
+logger = logging.getLogger(__name__)
 
 
 class StorageService:
@@ -172,7 +182,12 @@ class StorageService:
             endpoint_url=endpoint,
             aws_access_key_id=settings.storage_access_key,
             aws_secret_access_key=settings.storage_secret_key,
-            config=boto3.session.Config(s3={"addressing_style": "path"}),  # type: ignore[attr-defined]
+            config=boto3.session.Config(  # type: ignore[attr-defined]
+                s3={"addressing_style": "path"},
+                connect_timeout=STORAGE_INTERNAL_CONNECT_TIMEOUT_SECONDS,
+                read_timeout=STORAGE_INTERNAL_READ_TIMEOUT_SECONDS,
+                retries={"max_attempts": STORAGE_INTERNAL_MAX_ATTEMPTS},
+            ),
         )
 
     def upload_file_content(
@@ -203,6 +218,46 @@ class StorageService:
             Bucket=bucket,
             Key=key,
         )
+
+    def purge_user_objects(self, user_id: uuid.UUID) -> None:
+        """Delete every stored object belonging to a user (best effort).
+
+        Lists and batch-deletes all keys under ``<prefix><user_id>/`` for each
+        prefix in ``STORAGE_USER_PREFIXES``. Does nothing when object storage
+        is not configured. Every storage error is logged at warning level and
+        swallowed, so callers are never affected by a storage outage.
+
+        Args:
+            user_id: UUID of the user whose files are removed.
+        """
+        if not settings.storage_backend or not settings.storage_bucket:
+            return
+
+        try:
+            client = self._s3_client_internal
+        except Exception:
+            logger.warning("Failed to initialize storage client for deleted user %s", user_id, exc_info=True)
+            return
+
+        for prefix in STORAGE_USER_PREFIXES:
+            try:
+                paginator = client.get_paginator("list_objects_v2")
+                for page in paginator.paginate(Bucket=settings.storage_bucket, Prefix=f"{prefix}{user_id}/"):
+                    keys = [{"Key": obj["Key"]} for obj in page.get("Contents", [])]
+                    for start in range(0, len(keys), STORAGE_DELETE_BATCH_SIZE):
+                        resp = client.delete_objects(
+                            Bucket=settings.storage_bucket,
+                            Delete={"Objects": keys[start : start + STORAGE_DELETE_BATCH_SIZE], "Quiet": True},
+                        )
+                        if isinstance(resp, dict) and resp.get("Errors"):
+                            logger.warning(
+                                "Storage delete_objects reported %d error(s) under prefix %s for deleted user %s",
+                                len(resp["Errors"]),
+                                prefix,
+                                user_id,
+                            )
+            except Exception:
+                logger.warning("Failed to purge storage prefix %s for deleted user %s", prefix, user_id, exc_info=True)
 
     def download_file_by_storage_ref(
         self,

@@ -49,7 +49,9 @@ export default async function globalTeardown(_config: FullConfig): Promise<void>
       // DELETE /api/v1/users/me — cascades to all owned data
       const deleteRes = await fetchWithRetry(`${API_URL}/api/v1/users/me`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        // Self-deletion requires the current password (see account-self-deletion spec).
+        body: JSON.stringify({ password: E2E_USER.password }),
       });
 
       if (deleteRes.status === 204) {
@@ -78,7 +80,8 @@ export default async function globalTeardown(_config: FullConfig): Promise<void>
       const { access_token: dToken } = (await dTokenRes.json()) as { access_token: string };
       await fetchWithRetry(`${API_URL}/api/v1/users/me`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${dToken}` },
+        headers: { Authorization: `Bearer ${dToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: E2E_DESTRUCTIVE_USER.password }),
       });
       console.log('[global-teardown] Destructive test user deleted.');
     }

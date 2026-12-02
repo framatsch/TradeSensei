@@ -18,6 +18,8 @@ authenticated user.  All domain exceptions raised here are caught by
 the route layer.
 """
 
+import asyncio
+import hmac
 import json
 import logging
 import uuid
@@ -25,11 +27,20 @@ from typing import cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import UserAlreadyExistsError, UserNotFoundError
+from app.core.exceptions import (
+    AccountDeletionConfirmationError,
+    AccountDeletionCredentialsError,
+    UserAlreadyExistsError,
+    UserNotFoundError,
+)
+from app.core.security import verify_password
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.repositories.user_setting_repository import UserSettingRepository
-from app.schemas.user import UserRead, UserSettingsRead, UserSettingsUpdate, UserUpdate
+from app.schemas.user import DeleteAccountRequest, UserRead, UserSettingsRead, UserSettingsUpdate, UserUpdate
+from app.services.audit_service import AuditEventService
+from app.services.pat_service import AuditContext
+from app.services.storage_service import StorageService
 
 # Keys supported by the settings system with their defaults.
 _SETTINGS_DEFAULTS: dict[str, object] = {
@@ -67,6 +78,7 @@ class UserService:
         self._session = session
         self._repo = UserRepository(session)
         self._settings_repo = UserSettingRepository(session)
+        self._audit = AuditEventService()
 
     async def get_user(self, user_id: uuid.UUID) -> UserRead:
         """Return the profile DTO for the given user.
@@ -124,13 +136,99 @@ class UserService:
         updated = await self._repo.update(user, clean_dict)
         return UserRead.model_validate(updated)
 
-    async def delete_user(self, user: User) -> None:
-        """Permanently delete the given user and all owned data.
+    async def delete_user(
+        self,
+        user: User,
+        data: DeleteAccountRequest,
+        *,
+        audit_context: AuditContext,
+    ) -> None:
+        """Permanently delete a user and all owned data after confirmation.
+
+        Local accounts must supply the current password. Other providers must
+        type their exact username. The deletion is committed first; only then
+        are the user's stored files purged (best effort) and the audit event
+        written, so a failed commit never loses files.
 
         Args:
-            user: The ORM instance of the authenticated user to delete.
+            user: ORM instance of the authenticated user to delete.
+            data: Confirmation payload (``password`` or ``confirm``).
+            audit_context: Request metadata for the audit events.
+
+        Raises:
+            :class:`~app.core.exceptions.AccountDeletionCredentialsError`:
+                If a local user's password is missing or wrong.
+            :class:`~app.core.exceptions.AccountDeletionConfirmationError`:
+                If an OAuth user's typed username does not match.
         """
+        user_id = user.id
+        provider = user.provider
+        try:
+            self._verify_deletion_confirmation(user, data)
+        except (AccountDeletionCredentialsError, AccountDeletionConfirmationError) as exc:
+            status_code = 403 if isinstance(exc, AccountDeletionCredentialsError) else 422
+            self._emit_deletion_audit("user.delete_rejected", user_id, provider, status_code, audit_context)
+            raise
+
         await self._repo.delete(user)
+        await self._session.commit()
+        self._emit_deletion_audit("user.deleted", user_id, provider, 204, audit_context)
+        # boto3 is blocking, so keep it off the event loop.
+        await asyncio.to_thread(StorageService().purge_user_objects, user_id)
+
+    @staticmethod
+    def _verify_deletion_confirmation(user: User, data: DeleteAccountRequest) -> None:
+        """Check the provider-specific deletion confirmation.
+
+        Args:
+            user: The user requesting deletion.
+            data: Confirmation payload.
+
+        Raises:
+            :class:`~app.core.exceptions.AccountDeletionCredentialsError`:
+                If a local user's password is missing or wrong.
+            :class:`~app.core.exceptions.AccountDeletionConfirmationError`:
+                If an OAuth user's typed username does not match.
+        """
+        if user.provider == "local":
+            if not data.password or not user.hashed_password or not verify_password(data.password, user.hashed_password):
+                raise AccountDeletionCredentialsError("Incorrect password.")
+            return
+        if data.confirm is None or not hmac.compare_digest(data.confirm.encode(), user.username.encode()):
+            raise AccountDeletionConfirmationError("Confirmation does not match username.")
+
+    def _emit_deletion_audit(
+        self,
+        action: str,
+        user_id: uuid.UUID,
+        provider: str,
+        status_code: int,
+        audit_context: AuditContext,
+    ) -> None:
+        """Write a PII-free audit event for an account deletion attempt.
+
+        Args:
+            action: ``user.deleted`` or ``user.delete_rejected``.
+            user_id: ID of the user concerned.
+            provider: Authentication provider of the user.
+            status_code: HTTP status of the outcome.
+            audit_context: Request metadata.
+        """
+        self._audit.create_audit_event(
+            action=action,
+            user_id=user_id,
+            email=None,
+            resource_type="user",
+            resource_id=user_id,
+            ip_address=audit_context.ip_address,
+            user_agent=audit_context.user_agent,
+            request_id=audit_context.request_id,
+            status_code=status_code,
+            method=audit_context.method,
+            path=audit_context.path,
+            forwarded_for=audit_context.forwarded_for,
+            metadata={"provider": provider},
+        )
 
     async def get_settings(self, user_id: uuid.UUID) -> UserSettingsRead:
         """Return the UI preferences for the given user.

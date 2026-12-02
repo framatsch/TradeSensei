@@ -74,6 +74,8 @@ export interface User {
   username: string;
   email: string;
   is_active: boolean;
+  /** Sign-in method: "local" (password) or an OAuth provider name. Absent = "local". */
+  provider?: string;
   created_at: string;
 }
 

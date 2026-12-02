@@ -17,12 +17,17 @@ import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { GeneralSettings } from "@/components/settings/GeneralSettings";
 import { useSettings, useUpdateSettings } from "@/hooks/useSettings";
+import { useCurrentUser } from "@/hooks/useAuth";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "react-hot-toast";
 import "@testing-library/jest-dom";
 
 const mockSetTheme = jest.fn();
 jest.mock("@/hooks/useSettings");
+jest.mock("@/hooks/useAuth", () => ({
+  useCurrentUser: jest.fn(),
+  useDeleteAccount: () => ({ mutate: jest.fn(), isPending: false, error: null, reset: jest.fn() }),
+}));
 jest.mock("next-themes", () => ({
   useTheme: () => ({ theme: "system", setTheme: mockSetTheme }),
 }));
@@ -35,6 +40,7 @@ jest.mock("react-hot-toast", () => ({
 
 const mockUseSettings = useSettings as jest.Mock;
 const mockUseUpdateSettings = useUpdateSettings as jest.Mock;
+const mockUseCurrentUser = useCurrentUser as jest.Mock;
 
 describe("GeneralSettings", () => {
   let queryClient: QueryClient;
@@ -56,6 +62,7 @@ describe("GeneralSettings", () => {
     mockUseUpdateSettings.mockReturnValue({
       mutateAsync: mockMutateAsync,
     });
+    mockUseCurrentUser.mockReturnValue({ data: { username: "frank", provider: "local" } });
     jest.clearAllMocks();
   });
 
@@ -66,6 +73,39 @@ describe("GeneralSettings", () => {
       </QueryClientProvider>
     );
   }
+
+  it("renders the Danger zone card as the last section and opens the delete dialog", () => {
+    const { container } = renderComponent();
+
+    const heading = screen.getByRole("heading", { name: "Danger zone" });
+    const lastSection = container.firstElementChild?.lastElementChild;
+    expect(lastSection).toContainElement(heading);
+    expect(lastSection).toHaveTextContent("frank");
+    expect(lastSection).toHaveTextContent("Password");
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete my account" }));
+    expect(screen.getByRole("dialog", { name: "Delete your account?" })).toBeInTheDocument();
+  });
+
+  it("disables Delete my account until the current user is loaded", () => {
+    mockUseCurrentUser.mockReturnValue({ data: undefined });
+    renderComponent();
+    expect(screen.getByRole("button", { name: "Delete my account" })).toBeDisabled();
+  });
+
+  it("formats OIDC and Google sign-in methods cleanly in Danger zone", () => {
+    mockUseCurrentUser.mockReturnValue({ data: { username: "frank", provider: "oidc" } });
+    const { rerender } = renderComponent();
+    expect(screen.getByRole("heading", { name: "Danger zone" }).parentElement).toHaveTextContent("via OIDC.");
+
+    mockUseCurrentUser.mockReturnValue({ data: { username: "frank", provider: "google" } });
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <GeneralSettings />
+      </QueryClientProvider>
+    );
+    expect(screen.getByRole("heading", { name: "Danger zone" }).parentElement).toHaveTextContent("via Google.");
+  });
 
   it("renders saved values", () => {
     renderComponent();

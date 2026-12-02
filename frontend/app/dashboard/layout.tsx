@@ -305,6 +305,7 @@ export default function DashboardLayout({ children }: Props) {
   const hydrate = useAuthStore((s) => s.hydrate);
   const token = useAuthStore((s) => s.token);
   const hydrated = useAuthStore((s) => s.hydrated);
+  const postLogoutPath = useAuthStore((s) => s.postLogoutPath);
 
   const { activeContext, setActiveContext } = useAppContext();
   
@@ -363,9 +364,10 @@ export default function DashboardLayout({ children }: Props) {
 
   useEffect(() => {
     if (hydrated && !token) {
-      router.push("/login");
+      if (postLogoutPath) router.replace(postLogoutPath);
+      else router.push("/login");
     }
-  }, [hydrated, token, router]);
+  }, [hydrated, token, postLogoutPath, router]);
 
   const closeSidebar = () => setMobileOpen(false);
 

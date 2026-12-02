@@ -25,9 +25,16 @@ interface AuthState {
   user: User | null;
   /** True once hydrate() has read from localStorage — prevents false redirects. */
   hydrated: boolean;
+  /**
+   * Where the dashboard guard sends the user after logout. Null means the
+   * plain `/login`. Set by flows that land on a specific login URL (e.g.
+   * account deletion) so the guard does not override their redirect.
+   */
+  postLogoutPath: string | null;
   setToken: (token: string) => void;
   setUser: (user: User) => void;
-  logout: () => void;
+  logout: (postLogoutPath?: string) => void;
+  clearPostLogoutPath: () => void;
   hydrate: () => void;
 }
 
@@ -35,23 +42,28 @@ export const useAuthStore = create<AuthState>((set) => ({
   token: null,
   user: null,
   hydrated: false,
+  postLogoutPath: null,
 
   setToken: (token: string) => {
     if (typeof window !== "undefined") {
       localStorage.setItem("access_token", token);
     }
-    set({ token });
+    set({ token, postLogoutPath: null });
   },
 
   setUser: (user: User) => {
     set({ user });
   },
 
-  logout: () => {
+  logout: (postLogoutPath?: string) => {
     if (typeof window !== "undefined") {
       localStorage.removeItem("access_token");
     }
-    set({ token: null, user: null });
+    set({ token: null, user: null, postLogoutPath: postLogoutPath ?? null });
+  },
+
+  clearPostLogoutPath: () => {
+    set({ postLogoutPath: null });
   },
 
   hydrate: () => {

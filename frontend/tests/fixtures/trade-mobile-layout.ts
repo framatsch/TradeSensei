@@ -111,7 +111,10 @@ export const tradeMobileTest = base.extend<{ tradeMobile: TradeMobileFixture }>(
     } finally {
       if (!page.isClosed()) await page.close();
       if (token) {
-        const response = await request.delete(`${API_URL}/api/v1/users/me`, { headers: { Authorization: `Bearer ${token}` } });
+        const response = await request.delete(`${API_URL}/api/v1/users/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+          data: { password },
+        });
         expect(response.ok(), 'Could not clean up isolated mobile browser user.').toBeTruthy();
       }
     }
