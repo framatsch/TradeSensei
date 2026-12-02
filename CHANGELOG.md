@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-02
+
 ### Added
 - [frontend] Added a **Danger zone** card at the end of Settings → General with a **Delete my account** dialog. Local accounts confirm with their password, OAuth accounts by typing their exact username. After deletion the user is signed out and lands on `/login?deleted=1` with a neutral notice.
 - [backend] Account self-deletion now removes the user's object-storage files (`daily-checkins/`, `trades/`, `playbooks/` under the user id) after the database commit (best effort; failures are logged and never revert the deletion), clears the `refresh_token` cookie, and writes the PII-free audit events `user.deleted` and `user.delete_rejected`.
@@ -887,6 +889,7 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 - [infra] Dockerized development stack and GitHub Actions CI/CD pipelines.
 
 
+[1.23.0]: https://github.com/framatsch/TradeSensei/compare/v1.22.0...v1.23.0
 [1.22.0]: https://github.com/framatsch/TradeSensei/compare/v1.21.0...v1.22.0
 [1.21.0]: https://github.com/framatsch/TradeSensei/compare/v1.20.0...v1.21.0
 [1.20.0]: https://github.com/framatsch/TradeSensei/compare/v1.19.3...v1.20.0
@@ -905,7 +908,7 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.22.0...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.23.0...HEAD
 [1.13.0]: https://github.com/framatsch/TradeSensei/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/framatsch/TradeSensei/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/framatsch/TradeSensei/compare/v1.10.0...v1.11.0
