@@ -18,12 +18,23 @@ authenticated user for data isolation.
 """
 
 import uuid
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.constants import GENERIC_ID_STRATEGY_KEY
+from app.core.constants import (
+    GENERIC_ID_STRATEGY_KEY,
+    HIDDEN_CREDENTIAL_PROPERTY_KEYS,
+    SNAPTRADE_ACCOUNT_ID_KEY,
+    SNAPTRADE_AUTHORIZATION_ID_KEY,
+    SNAPTRADE_BOUND_ACCOUNT_ID_KEY,
+    SNAPTRADE_CLIENT_ID_KEY,
+    SNAPTRADE_CONSUMER_KEY_KEY,
+    SNAPTRADE_INSTITUTION_NAME_KEY,
+    WRITE_ONLY_PROPERTY_KEYS,
+)
 from app.core.exceptions import AccountNotFoundError, ConfigurationError
-from app.models.account import AccountType
+from app.models.account import Account, AccountType
 from app.repositories.account_repository import AccountRepository
 from app.repositories.broker_raw_transaction_repository import (
     BrokerRawTransactionRepository,
@@ -40,11 +51,37 @@ from app.schemas.account import (
 )
 from app.schemas.common import CursorPage
 from app.schemas.imports import ClearTradesResult
+from app.schemas.snaptrade import SnapTradeLinkInfo
 from app.services.audit_service import AuditEventService, generate_request_id
 from app.utils.encryption import decrypt_token, encrypt_token
 
 
-def _build_account_read(account: object, has_props: bool) -> AccountRead:
+def read_property(account: Account, key: str) -> str | None:
+    """Return a decrypted, non-blank property value, or ``None`` if missing/unreadable."""
+    for prop in account.properties:
+        if prop.key != key:
+            continue
+        try:
+            value = decrypt_token(prop.value)
+        except Exception:  # noqa: BLE001  # unreadable ciphertext is treated as missing; never logs key material
+            return None
+        return value if value.strip() else None
+    return None
+
+
+def _snaptrade_link(account: Account) -> SnapTradeLinkInfo | None:
+    snaptrade_account_id = read_property(account, SNAPTRADE_ACCOUNT_ID_KEY)
+    authorization_id = read_property(account, SNAPTRADE_AUTHORIZATION_ID_KEY)
+    if snaptrade_account_id is None or authorization_id is None:
+        return None
+    return SnapTradeLinkInfo(
+        snaptrade_account_id=snaptrade_account_id,
+        authorization_id=authorization_id,
+        institution_name=read_property(account, SNAPTRADE_INSTITUTION_NAME_KEY),
+    )
+
+
+def _build_account_read(account: Any, has_props: bool) -> AccountRead:
     """Build an :class:`AccountRead` DTO from an ORM instance.
 
     Converts the raw JSONB ``settings`` dict to an :class:`AccountSettings`
@@ -65,6 +102,12 @@ def _build_account_read(account: object, has_props: bool) -> AccountRead:
     else:
         item.settings = AccountSettings()
     item.has_api_keys = has_props and item.type != AccountType.GENERIC
+    if item.type == AccountType.SNAPTRADE:
+        link = _snaptrade_link(account)
+        item.snaptrade_link = link
+        item.has_api_keys = (
+            link is not None and read_property(account, SNAPTRADE_CLIENT_ID_KEY) is not None and read_property(account, SNAPTRADE_CONSUMER_KEY_KEY) is not None
+        )
     portfolio = getattr(account, "portfolio", None)
     if portfolio is not None:
         item.portfolio_name = getattr(portfolio, "name", None)
@@ -175,11 +218,15 @@ class AccountService:
             raise AccountNotFoundError(f"Account {account_id} not found.")
 
         properties: dict[str, str] = {}
+        stored_write_only: list[str] = []
         for prop in account.properties:
-            if prop.key == GENERIC_ID_STRATEGY_KEY:
+            if prop.key in WRITE_ONLY_PROPERTY_KEYS:
+                stored_write_only.append(prop.key)
+                continue
+            if prop.key in HIDDEN_CREDENTIAL_PROPERTY_KEYS:
                 continue
             properties[prop.key] = decrypt_token(prop.value)
-        return AccountCredentialsRead(properties=properties)
+        return AccountCredentialsRead(properties=properties, stored_write_only_keys=sorted(stored_write_only))
 
     async def create_account(
         self,
@@ -200,9 +247,12 @@ class AccountService:
             A :class:`~app.schemas.account.AccountRead` DTO for the
             newly created account.
         """
+        properties = data.properties
+        if data.copy_credentials_from_account_id is not None:
+            properties = await self._copy_snaptrade_credentials(data.copy_credentials_from_account_id, user_id)
         account = await self._repo.create(data, user_id)
-        if data.properties:
-            for key, value in data.properties.items():
+        if properties:
+            for key, value in properties.items():
                 await self._repo.upsert_property(
                     account.id,
                     user_id,
@@ -219,6 +269,27 @@ class AccountService:
         if refreshed is None:
             raise RuntimeError(f"Account {account.id} disappeared after creation/update.")
         return _build_account_read(refreshed, len(refreshed.properties) > 0)
+
+    async def _copy_snaptrade_credentials(self, source_id: uuid.UUID, user_id: uuid.UUID) -> dict[str, str]:
+        """Return the decrypted SnapTrade credential pair of an owned source account.
+
+        Only the two credential keys are returned — link data, account number
+        and settings are never copied.
+
+        Raises:
+            AccountNotFoundError: If the source is missing or not owned by the user.
+            ConfigurationError: If the source is not a complete SnapTrade account.
+        """
+        source = await self._repo.get_by_id_with_properties(source_id, user_id, None)
+        if source is None:
+            raise AccountNotFoundError(f"Account {source_id} not found.")
+        if source.type != AccountType.SNAPTRADE:
+            raise ConfigurationError("Credentials can only be copied from a SnapTrade account.")
+        client_id = read_property(source, SNAPTRADE_CLIENT_ID_KEY)
+        consumer_key = read_property(source, SNAPTRADE_CONSUMER_KEY_KEY)
+        if client_id is None or consumer_key is None:
+            raise ConfigurationError("The source account has no complete SnapTrade credentials.")
+        return {SNAPTRADE_CLIENT_ID_KEY: client_id, SNAPTRADE_CONSUMER_KEY_KEY: consumer_key}
 
     async def update_account(
         self,
@@ -254,9 +325,14 @@ class AccountService:
         credential_properties = [prop for prop in account.properties if prop.key != GENERIC_ID_STRATEGY_KEY]
         if target_type == AccountType.GENERIC and (data.properties or credential_properties):
             raise ConfigurationError("Generic accounts do not accept credentials; remove stored credentials before changing the account type")
+        if (data.type is not None and data.type != account.type) and AccountType.SNAPTRADE in (data.type, account.type):
+            raise ConfigurationError("The account type cannot be changed to or from snaptrade.")
+        if target_type == AccountType.SNAPTRADE and data.account_number is not None:
+            raise ConfigurationError("SnapTrade accounts take their account number from the linked sub-account.")
+        properties_update = {key: value for key, value in (data.properties or {}).items() if key not in WRITE_ONLY_PROPERTY_KEYS or value.strip() != ""}
         updated = await self._repo.update(account, data)
-        if data.properties:
-            for key, value in data.properties.items():
+        if properties_update:
+            for key, value in properties_update.items():
                 await self._repo.upsert_property(
                     updated.id,
                     user_id,
@@ -336,6 +412,9 @@ class AccountService:
                 account_id=account_id,
             )
             await self._repo.delete_property(account_id, user_id, GENERIC_ID_STRATEGY_KEY)
+            if account.type == AccountType.SNAPTRADE:
+                await self._repo.delete_property(account_id, user_id, SNAPTRADE_BOUND_ACCOUNT_ID_KEY)
+                await self._repo.update_settings(account_id, user_id, AccountSettings(snaptrade_last_sync_at=None))
 
         # Property deletion does not update an eagerly loaded relationship.
         # Expire it so read-only previews in the same session see the reset.

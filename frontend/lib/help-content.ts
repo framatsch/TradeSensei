@@ -541,7 +541,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         label: "Import Source",
         summary: "The broker or file format used to bring trades into Trade Sensei.",
         detail:
-          "Trade Sensei supports importing trade history from Interactive Brokers (IBKR Flex Query XML) and Charles Schwab (CSV). Imported trades are parsed, normalised into the platform's data model, and linked to the Account you select during the import. Re-importing the same file is safe — duplicates are detected and skipped.",
+          "Trade Sensei supports importing trade history from Interactive Brokers (IBKR Flex Query XML), Charles Schwab (JSON) and, via SnapTrade with your own Personal key, many other brokerages (API sync). Imported trades are parsed, normalised into the platform's data model, and linked to the Account you select during the import. Re-importing the same file is safe — duplicates are detected and skipped.",
       },
     ],
   },

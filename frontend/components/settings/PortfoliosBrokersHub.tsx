@@ -33,12 +33,16 @@ import { BrokerAccountEditModal } from "./modals/BrokerAccountEditModal";
 const BROKER_TYPE_LABELS: Record<string, string> = {
   ibkr: "IBKR",
   schwab: "Schwab",
+  snaptrade: "SnapTrade",
+  generic: "Other broker (file)",
   manual: "Manual",
 };
 
 const BROKER_TYPE_BADGES: Record<string, string> = {
   ibkr: "badge-neutral",
   schwab: "badge-neutral",
+  snaptrade: "badge-neutral",
+  generic: "badge-neutral",
   manual: "badge-neutral",
 };
 
@@ -150,6 +154,11 @@ export function PortfoliosBrokersHub() {
   const [editModalPortfolio, setEditModalPortfolio] = useState<Portfolio | null>(null);
   const [addAccountPortfolio, setAddAccountPortfolio] = useState<Portfolio | null>(null);
   const [editAccount, setEditAccount] = useState<Account | null>(null);
+  // The modal must see link/unlink changes, so prefer the live (refetched) account over the click-time snapshot.
+  const { data: editPortfolioAccounts } = useAccounts(editAccount?.portfolio_id ?? undefined);
+  const liveEditAccount = editAccount
+    ? (editPortfolioAccounts?.find((a) => a.id === editAccount.id) ?? editAccount)
+    : null;
 
   const defaultPortfolioId = settings?.default_portfolio_id;
 
@@ -320,9 +329,9 @@ export function PortfoliosBrokersHub() {
         />
       )}
 
-      {editAccount && (
+      {liveEditAccount && (
         <BrokerAccountEditModal
-          account={editAccount}
+          account={liveEditAccount}
           onClose={() => setEditAccount(null)}
         />
       )}

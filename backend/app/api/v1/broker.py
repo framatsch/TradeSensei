@@ -33,6 +33,7 @@ from app.core.database import get_session
 from app.core.deps import get_current_user, get_session_with_rls
 from app.core.exceptions import (
     AccountNotFoundError,
+    BrokerReauthorizationRequiredError,
     ConfigurationError,
     UpstreamServiceUnavailableError,
 )
@@ -153,6 +154,11 @@ async def sync_account(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
+        ) from exc
+    except BrokerReauthorizationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc), "authorization_id": exc.authorization_id},
         ) from exc
     except ConfigurationError as exc:
         raise HTTPException(

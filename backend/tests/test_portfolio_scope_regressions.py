@@ -25,9 +25,44 @@ from app.repositories.trade_repository import TradeRepository
 from app.schemas.account import AccountSettings
 
 
+def _persisted_settings(session: AsyncMock) -> dict[str, object]:
+    stmt = session.execute.await_args.args[0]
+    value = stmt.compile().params["settings"]
+    assert isinstance(value, dict)
+    return value
+
+
+@pytest.mark.unit
+async def test_update_settings_sync_days_patch_keeps_snaptrade_last_sync_at() -> None:
+    session = AsyncMock()
+    session.scalar.return_value = {"sync_days": 30, "snaptrade_last_sync_at": "2026-12-14T10:00:00Z"}
+    repo = AccountRepository(session)
+
+    await repo.update_settings(uuid.uuid4(), uuid.uuid4(), AccountSettings(sync_days=7))
+
+    persisted = _persisted_settings(session)
+    assert persisted["sync_days"] == 7
+    assert persisted["snaptrade_last_sync_at"] == "2026-12-14T10:00:00Z"
+
+
+@pytest.mark.unit
+async def test_update_settings_snaptrade_sync_keeps_sync_days() -> None:
+    session = AsyncMock()
+    session.scalar.return_value = {"sync_days": 90}
+    repo = AccountRepository(session)
+    synced = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
+
+    await repo.update_settings(uuid.uuid4(), uuid.uuid4(), AccountSettings(snaptrade_last_sync_at=synced))
+
+    persisted = _persisted_settings(session)
+    assert persisted["sync_days"] == 90
+    assert isinstance(persisted["snaptrade_last_sync_at"], str)
+
+
 @pytest.mark.unit
 async def test_update_settings_scopes_update_by_user_id() -> None:
     session = AsyncMock()
+    session.scalar.return_value = {}
     repo = AccountRepository(session)
 
     account_id = uuid.uuid4()

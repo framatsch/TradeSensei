@@ -282,6 +282,25 @@ GENERIC_FUTURE_HOURS = 24
 GENERIC_ID_MAX_LENGTH = 100
 GENERIC_CONTRACT_MAX_LENGTH = 50
 GENERIC_ID_STRATEGY_KEY = "generic_id_strategy"
+SNAPTRADE_CLIENT_ID_KEY = "snaptrade_client_id"
+SNAPTRADE_CONSUMER_KEY_KEY = "snaptrade_consumer_key"  # noqa: S105  # property name, not a secret
+SNAPTRADE_ACCOUNT_ID_KEY = "snaptrade_account_id"
+SNAPTRADE_AUTHORIZATION_ID_KEY = "snaptrade_authorization_id"
+SNAPTRADE_INSTITUTION_NAME_KEY = "snaptrade_institution_name"
+SNAPTRADE_BOUND_ACCOUNT_ID_KEY = "snaptrade_bound_account_id"
+# Property keys the credentials endpoint never returns; only their presence is reported.
+WRITE_ONLY_PROPERTY_KEYS = frozenset({SNAPTRADE_CONSUMER_KEY_KEY})
+# Internal/link properties written only by the link service; rejected in generic create/PATCH.
+SNAPTRADE_LINK_PROPERTY_KEYS = frozenset(
+    {
+        SNAPTRADE_ACCOUNT_ID_KEY,
+        SNAPTRADE_AUTHORIZATION_ID_KEY,
+        SNAPTRADE_INSTITUTION_NAME_KEY,
+        SNAPTRADE_BOUND_ACCOUNT_ID_KEY,
+    }
+)
+# Properties omitted from the credentials read (system-owned or link metadata).
+HIDDEN_CREDENTIAL_PROPERTY_KEYS = frozenset({GENERIC_ID_STRATEGY_KEY}) | SNAPTRADE_LINK_PROPERTY_KEYS
 IMPORT_BYTES_PER_MB = 1024 * 1024
 GENERIC_SCHEMA_PREFIX = "/imports/formats/generic"
 AUDIT_SUCCESS_STATUS = 200

@@ -87,7 +87,7 @@ export interface UserCreate {
 
 // ─── Account ──────────────────────────────────────────────────────────────────
 
-export type AccountType = "manual" | "schwab" | "ibkr" | "generic";
+export type AccountType = "manual" | "schwab" | "ibkr" | "generic" | "snaptrade";
 
 export type FlexFromDatePreset = "7d" | "30d" | "90d" | "180d" | "360d" | "mtd" | "ytd" | "custom";
 
@@ -95,6 +95,14 @@ export interface AccountSettings {
   sync_days: number;
   flex_from_date_preset: FlexFromDatePreset;
   flex_custom_from_date: string | null;
+  /** UTC timestamp of the last successful SnapTrade fetch (server-maintained). */
+  snaptrade_last_sync_at?: string | null;
+}
+
+export interface SnapTradeLinkInfo {
+  snaptrade_account_id: string;
+  authorization_id: string;
+  institution_name: string | null;
 }
 
 export interface Account {
@@ -108,6 +116,8 @@ export interface Account {
   is_active: boolean;
   has_api_keys: boolean;
   settings: AccountSettings;
+  /** Non-secret SnapTrade link metadata; null when unlinked or not a SnapTrade account. */
+  snaptrade_link?: SnapTradeLinkInfo | null;
   created_at: string;
 }
 
@@ -119,6 +129,8 @@ export interface AccountCreate {
   currency?: string;
   properties?: Record<string, string> | null;
   settings?: Partial<AccountSettings> | null;
+  /** SnapTrade only: copy credentials from another owned SnapTrade account (exclusive with properties). */
+  copy_credentials_from_account_id?: string | null;
 }
 
 // ─── Playbook ─────────────────────────────────────────────────────────────────

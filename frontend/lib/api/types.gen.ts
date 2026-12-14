@@ -33,7 +33,7 @@ export type AccountCreate = {
      */
     account_number?: string | null;
     /**
-     * Account/broker type. Use 'schwab' for Charles Schwab, 'ibkr' for Interactive Brokers, or 'manual' for a manual account.
+     * Account/broker type. Use 'schwab' for Charles Schwab, 'ibkr' for Interactive Brokers, 'snaptrade' for SnapTrade-connected brokerages, 'generic' for file-only imports, or 'manual' for a manual account.
      */
     type?: AccountType;
     /**
@@ -54,6 +54,12 @@ export type AccountCreate = {
      * UUID of the portfolio this account belongs to.
      */
     portfolio_id?: string | null;
+    /**
+     * Copy Credentials From Account Id
+     *
+     * SnapTrade only: copy the Client ID and Consumer Key from another owned SnapTrade account. Mutually exclusive with 'properties'. Link data is never copied.
+     */
+    copy_credentials_from_account_id?: string | null;
 };
 
 /**
@@ -73,6 +79,12 @@ export type AccountCredentialsRead = {
     properties?: {
         [key: string]: string;
     };
+    /**
+     * Stored Write Only Keys
+     *
+     * Write-only property keys that are stored but never returned (e.g. snaptrade_consumer_key).
+     */
+    stored_write_only_keys?: Array<string>;
 };
 
 /**
@@ -157,7 +169,7 @@ export type AccountRead = {
      */
     account_number?: string | null;
     /**
-     * Account/broker type.
+     * Account/broker type (manual, schwab, ibkr, generic, snaptrade).
      */
     type: AccountType;
     /**
@@ -185,9 +197,13 @@ export type AccountRead = {
     /**
      * Has Api Keys
      *
-     * True if the account has at least one stored broker credential. Computed by the service layer.
+     * True if the account has stored broker credentials (for snaptrade: both credentials plus a linked sub-account). Computed by the service layer.
      */
     has_api_keys?: boolean;
+    /**
+     * Non-secret SnapTrade link metadata; null for other account types or when unlinked.
+     */
+    snaptrade_link?: SnapTradeLinkInfo | null;
 };
 
 /**
@@ -227,6 +243,12 @@ export type AccountSettings = {
      * Explicit Flex import start date in YYYYMMDD format. Only used when flex_from_date_preset is 'custom'.
      */
     flex_custom_from_date?: string | null;
+    /**
+     * Snaptrade Last Sync At
+     *
+     * UTC timestamp of the last successful SnapTrade fetch. Maintained by the server.
+     */
+    snaptrade_last_sync_at?: string | null;
 };
 
 /**
@@ -239,7 +261,7 @@ export type AccountSettings = {
  * SCHWAB: A Charles Schwab brokerage account using the Schwab API.
  * IBKR: An Interactive Brokers account using the IBKR Flex service.
  */
-export type AccountType = 'manual' | 'schwab' | 'ibkr' | 'generic';
+export type AccountType = 'manual' | 'schwab' | 'ibkr' | 'generic' | 'snaptrade';
 
 /**
  * AccountUpdate
@@ -910,9 +932,9 @@ export type BrokerConnectionTestRequest = {
     /**
      * Type
      *
-     * Broker type to validate. Only 'schwab' and 'ibkr' support connection tests.
+     * Broker type to validate. Only 'schwab', 'ibkr' and 'snaptrade' support connection tests.
      */
-    type: 'schwab' | 'ibkr';
+    type: 'schwab' | 'ibkr' | 'snaptrade';
     /**
      * Properties
      *
@@ -2253,7 +2275,7 @@ export type ImportResult = {
     /**
      * Broker
      *
-     * Broker adapter identifier used for this import: ibkr, schwab or generic.
+     * Broker adapter identifier used for this import: ibkr, schwab, snaptrade or generic.
      */
     broker: string;
     /**
@@ -4652,6 +4674,24 @@ export type ResponseEnvelopeSequenceSavedTradeFilterRead = {
 };
 
 /**
+ * ResponseEnvelope[SnapTradePortalUrlResponse]
+ */
+export type ResponseEnvelopeSnapTradePortalUrlResponse = {
+    /**
+     * The primary response payload. The type depends on the endpoint — e.g. a single TradeRead object or a CursorPage of TradeRead objects.
+     */
+    data: SnapTradePortalUrlResponse;
+    /**
+     * Meta
+     *
+     * Optional metadata accompanying the response, such as request identifiers or server-side timing information. Empty by default.
+     */
+    meta?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
  * ResponseEnvelope[SplitExecutionResponse]
  */
 export type ResponseEnvelopeSplitExecutionResponse = {
@@ -5180,6 +5220,46 @@ export type ResponseEnvelopeListSavedDashboardViewRead = {
 };
 
 /**
+ * ResponseEnvelope[list[SnapTradeCredentialSource]]
+ */
+export type ResponseEnvelopeListSnapTradeCredentialSource = {
+    /**
+     * Data
+     *
+     * The primary response payload. The type depends on the endpoint — e.g. a single TradeRead object or a CursorPage of TradeRead objects.
+     */
+    data: Array<SnapTradeCredentialSource>;
+    /**
+     * Meta
+     *
+     * Optional metadata accompanying the response, such as request identifiers or server-side timing information. Empty by default.
+     */
+    meta?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * ResponseEnvelope[list[SnapTradeSubAccount]]
+ */
+export type ResponseEnvelopeListSnapTradeSubAccount = {
+    /**
+     * Data
+     *
+     * The primary response payload. The type depends on the endpoint — e.g. a single TradeRead object or a CursorPage of TradeRead objects.
+     */
+    data: Array<SnapTradeSubAccount>;
+    /**
+     * Meta
+     *
+     * Optional metadata accompanying the response, such as request identifiers or server-side timing information. Empty by default.
+     */
+    meta?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
  * ResponseEnvelope[list[TaxonomyResponse]]
  */
 export type ResponseEnvelopeListTaxonomyResponse = {
@@ -5613,6 +5693,207 @@ export type ScreenshotUploadUrlResponse = {
      * Storage reference in {bucket}/{key} format to store in screenshot_urls.
      */
     key: string;
+};
+
+/**
+ * SnapTradeCredentialSource
+ *
+ * An owned SnapTrade account whose stored key can be reused.
+ *
+ * The consumer key is never included.
+ */
+export type SnapTradeCredentialSource = {
+    /**
+     * Account Id
+     *
+     * Account that stores the credentials.
+     */
+    account_id: string;
+    /**
+     * Account Name
+     *
+     * Account label.
+     */
+    account_name: string;
+    /**
+     * Portfolio Id
+     *
+     * Portfolio containing the account.
+     */
+    portfolio_id: string;
+    /**
+     * Portfolio Name
+     *
+     * Portfolio name.
+     */
+    portfolio_name: string;
+    /**
+     * Client Id
+     *
+     * Stored SnapTrade client ID.
+     */
+    client_id: string;
+    /**
+     * Is Active
+     *
+     * Whether the account is active.
+     */
+    is_active: boolean;
+};
+
+/**
+ * SnapTradeCredentialsRequest
+ *
+ * Credentials for SnapTrade discovery calls: supplied values win, else ``account_id`` is used.
+ */
+export type SnapTradeCredentialsRequest = {
+    /**
+     * Properties
+     *
+     * Plaintext snaptrade_client_id / snaptrade_consumer_key. Blank values are ignored.
+     */
+    properties?: {
+        [key: string]: string;
+    } | null;
+    /**
+     * Account Id
+     *
+     * Owned SnapTrade account whose stored credentials are used.
+     */
+    account_id?: string | null;
+};
+
+/**
+ * SnapTradeLinkInfo
+ *
+ * Non-secret link metadata of a SnapTrade account.
+ *
+ * Attributes:
+ * snaptrade_account_id: Linked SnapTrade sub-account ID.
+ * authorization_id: SnapTrade brokerage connection ID (used to reconnect).
+ * institution_name: Display name of the brokerage, if known.
+ */
+export type SnapTradeLinkInfo = {
+    /**
+     * Snaptrade Account Id
+     *
+     * Linked SnapTrade sub-account ID.
+     */
+    snaptrade_account_id: string;
+    /**
+     * Authorization Id
+     *
+     * SnapTrade brokerage connection (authorization) ID.
+     */
+    authorization_id: string;
+    /**
+     * Institution Name
+     *
+     * Brokerage display name.
+     */
+    institution_name?: string | null;
+};
+
+/**
+ * SnapTradeLinkRequest
+ *
+ * Body of ``PUT .../snaptrade-link``.
+ */
+export type SnapTradeLinkRequest = {
+    /**
+     * Snaptrade Account Id
+     *
+     * SnapTrade sub-account to link.
+     */
+    snaptrade_account_id: string;
+};
+
+/**
+ * SnapTradePortalUrlRequest
+ *
+ * Request for a Connection Portal URL.
+ */
+export type SnapTradePortalUrlRequest = {
+    /**
+     * Properties
+     *
+     * Plaintext snaptrade_client_id / snaptrade_consumer_key. Blank values are ignored.
+     */
+    properties?: {
+        [key: string]: string;
+    } | null;
+    /**
+     * Account Id
+     *
+     * Owned SnapTrade account whose stored credentials are used.
+     */
+    account_id?: string | null;
+    /**
+     * Reconnect Authorization Id
+     *
+     * Authorization to reconnect instead of creating a new connection.
+     */
+    reconnect_authorization_id?: string | null;
+};
+
+/**
+ * SnapTradePortalUrlResponse
+ *
+ * Connection Portal URL (valid for about five minutes).
+ */
+export type SnapTradePortalUrlResponse = {
+    /**
+     * Redirect Uri
+     *
+     * Connection Portal URL.
+     */
+    redirect_uri: string;
+};
+
+/**
+ * SnapTradeSubAccount
+ *
+ * A SnapTrade sub-account with its link state inside TradeSensei.
+ */
+export type SnapTradeSubAccount = {
+    /**
+     * Snaptrade Account Id
+     */
+    snaptrade_account_id: string;
+    /**
+     * Authorization Id
+     */
+    authorization_id?: string | null;
+    /**
+     * Institution Name
+     */
+    institution_name?: string | null;
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Number Masked
+     */
+    number_masked?: string | null;
+    /**
+     * Authorization Disabled
+     */
+    authorization_disabled?: boolean;
+    /**
+     * Linked Account Id
+     *
+     * Own account this sub-account is linked to, if any.
+     */
+    linked_account_id?: string | null;
+    /**
+     * Linked Account Name
+     */
+    linked_account_name?: string | null;
+    /**
+     * Linked Portfolio Name
+     */
+    linked_portfolio_name?: string | null;
 };
 
 /**
@@ -8033,6 +8314,224 @@ export type CreateAccountApiV1PortfoliosPortfolioIdAccountsPostResponses = {
 };
 
 export type CreateAccountApiV1PortfoliosPortfolioIdAccountsPostResponse = CreateAccountApiV1PortfoliosPortfolioIdAccountsPostResponses[keyof CreateAccountApiV1PortfoliosPortfolioIdAccountsPostResponses];
+
+export type ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetData = {
+    body?: never;
+    path: {
+        /**
+         * Portfolio Id
+         */
+        portfolio_id: string;
+    };
+    query?: never;
+    url: '/api/v1/portfolios/{portfolio_id}/accounts/snaptrade/credential-sources';
+};
+
+export type ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetErrors = {
+    /**
+     * Missing or invalid Bearer token.
+     */
+    401: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetError = ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetErrors[keyof ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetErrors];
+
+export type ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetResponses = {
+    /**
+     * Credential sources wrapped in a response envelope.
+     */
+    200: ResponseEnvelopeListSnapTradeCredentialSource;
+};
+
+export type ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetResponse = ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetResponses[keyof ListSnaptradeCredentialSourcesApiV1PortfoliosPortfolioIdAccountsSnaptradeCredentialSourcesGetResponses];
+
+export type ListSnaptradeSubAccountsApiV1PortfoliosPortfolioIdAccountsSnaptradeSubAccountsPostData = {
+    body: SnapTradeCredentialsRequest;
+    path: {
+        /**
+         * Portfolio Id
+         */
+        portfolio_id: string;
+    };
+    query?: never;
+    url: '/api/v1/portfolios/{portfolio_id}/accounts/snaptrade/sub-accounts';
+};
+
+export type ListSnaptradeSubAccountsApiV1PortfoliosPortfolioIdAccountsSnaptradeSubAccountsPostErrors = {
+    /**
+     * Missing or invalid Bearer token.
+     */
+    401: unknown;
+    /**
+     * Account not found (or owned by another user).
+     */
+    404: unknown;
+    /**
+     * Reauthorization required, or the link would violate the 1:1 rule.
+     */
+    409: unknown;
+    /**
+     * Not a SnapTrade account, or the request failed validation.
+     */
+    422: unknown;
+    /**
+     * SnapTrade is rate limiting or unavailable.
+     */
+    503: unknown;
+};
+
+export type ListSnaptradeSubAccountsApiV1PortfoliosPortfolioIdAccountsSnaptradeSubAccountsPostResponses = {
+    /**
+     * Sub-accounts wrapped in a response envelope.
+     */
+    200: ResponseEnvelopeListSnapTradeSubAccount;
+};
+
+export type ListSnaptradeSubAccountsApiV1PortfoliosPortfolioIdAccountsSnaptradeSubAccountsPostResponse = ListSnaptradeSubAccountsApiV1PortfoliosPortfolioIdAccountsSnaptradeSubAccountsPostResponses[keyof ListSnaptradeSubAccountsApiV1PortfoliosPortfolioIdAccountsSnaptradeSubAccountsPostResponses];
+
+export type CreateSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPostData = {
+    body: SnapTradePortalUrlRequest;
+    path: {
+        /**
+         * Portfolio Id
+         */
+        portfolio_id: string;
+    };
+    query?: never;
+    url: '/api/v1/portfolios/{portfolio_id}/accounts/snaptrade/portal-url';
+};
+
+export type CreateSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPostErrors = {
+    /**
+     * Missing or invalid Bearer token.
+     */
+    401: unknown;
+    /**
+     * Account not found (or owned by another user).
+     */
+    404: unknown;
+    /**
+     * Reauthorization required, or the link would violate the 1:1 rule.
+     */
+    409: unknown;
+    /**
+     * Not a SnapTrade account, or the request failed validation.
+     */
+    422: unknown;
+    /**
+     * SnapTrade is rate limiting or unavailable.
+     */
+    503: unknown;
+};
+
+export type CreateSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPostResponses = {
+    /**
+     * Portal URL wrapped in a response envelope.
+     */
+    200: ResponseEnvelopeSnapTradePortalUrlResponse;
+};
+
+export type CreateSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPostResponse = CreateSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPostResponses[keyof CreateSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPostResponses];
+
+export type UnlinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkDeleteData = {
+    body?: never;
+    path: {
+        /**
+         * Portfolio Id
+         */
+        portfolio_id: string;
+        /**
+         * Account Id
+         */
+        account_id: string;
+    };
+    query?: never;
+    url: '/api/v1/portfolios/{portfolio_id}/accounts/{account_id}/snaptrade-link';
+};
+
+export type UnlinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkDeleteErrors = {
+    /**
+     * Missing or invalid Bearer token.
+     */
+    401: unknown;
+    /**
+     * Account not found (or owned by another user).
+     */
+    404: unknown;
+    /**
+     * Reauthorization required, or the link would violate the 1:1 rule.
+     */
+    409: unknown;
+    /**
+     * Not a SnapTrade account, or the request failed validation.
+     */
+    422: unknown;
+    /**
+     * SnapTrade is rate limiting or unavailable.
+     */
+    503: unknown;
+};
+
+export type UnlinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkDeleteResponses = {
+    /**
+     * The updated account wrapped in a response envelope.
+     */
+    200: ResponseEnvelopeAccountRead;
+};
+
+export type UnlinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkDeleteResponse = UnlinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkDeleteResponses[keyof UnlinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkDeleteResponses];
+
+export type LinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkPutData = {
+    body: SnapTradeLinkRequest;
+    path: {
+        /**
+         * Portfolio Id
+         */
+        portfolio_id: string;
+        /**
+         * Account Id
+         */
+        account_id: string;
+    };
+    query?: never;
+    url: '/api/v1/portfolios/{portfolio_id}/accounts/{account_id}/snaptrade-link';
+};
+
+export type LinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkPutErrors = {
+    /**
+     * Missing or invalid Bearer token.
+     */
+    401: unknown;
+    /**
+     * Account not found (or owned by another user).
+     */
+    404: unknown;
+    /**
+     * Reauthorization required, or the link would violate the 1:1 rule.
+     */
+    409: unknown;
+    /**
+     * Not a SnapTrade account, or the request failed validation.
+     */
+    422: unknown;
+    /**
+     * SnapTrade is rate limiting or unavailable.
+     */
+    503: unknown;
+};
+
+export type LinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkPutResponses = {
+    /**
+     * The updated account wrapped in a response envelope.
+     */
+    200: ResponseEnvelopeAccountRead;
+};
+
+export type LinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkPutResponse = LinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkPutResponses[keyof LinkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnaptradeLinkPutResponses];
 
 export type TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostData = {
     body: BrokerConnectionTestRequest;

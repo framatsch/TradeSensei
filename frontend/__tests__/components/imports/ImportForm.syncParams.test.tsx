@@ -52,6 +52,12 @@ jest.mock("@/lib/api", () => ({
   }),
 }));
 
+jest.mock("@/lib/api/sdk.gen", () => ({
+  createSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPost: jest.fn(),
+}));
+
+const mockPortal = jest.requireMock("@/lib/api/sdk.gen")
+  .createSnaptradePortalUrlApiV1PortfoliosPortfolioIdAccountsSnaptradePortalUrlPost as jest.Mock;
 const mockUseAccounts = useAccounts as jest.Mock;
 const mockUseUpdateAccount = useUpdateAccount as jest.Mock;
 const mockSyncAccount = jest.mocked(syncAccountApiV1BrokerSyncAccountIdPost);
@@ -155,5 +161,159 @@ describe("ImportForm sync parameter mapping", () => {
     expect(screen.queryByText(/No API credentials stored/)).not.toBeInTheDocument();
     expect(capabilityFor("generic")).toEqual({ maxWindowDays: 0, syncParam: { kind: "none" } });
     expect(mockSyncAccount).not.toHaveBeenCalled();
+  });
+
+  describe("SnapTrade", () => {
+    const linked = {
+      snaptrade_account_id: "sub-1",
+      authorization_id: "auth-1",
+      institution_name: "Schwab",
+    };
+
+    it("prefills the start date from the last sync minus 3 days and sends from_date", async () => {
+      mockUseAccounts.mockReturnValue({
+        data: [
+          makeAccount({
+            id: "st-account",
+            name: "ST",
+            type: "snaptrade",
+            snaptrade_link: linked,
+            settings: {
+              sync_days: 30,
+              flex_from_date_preset: "ytd",
+              flex_custom_from_date: null,
+              snaptrade_last_sync_at: "2026-07-10T08:00:00Z",
+            },
+          }),
+        ],
+        isLoading: false,
+        isError: false,
+      });
+
+      renderForm();
+
+      const input = screen.getByTestId("snaptrade-from-date");
+      expect(input).toHaveValue("2026-07-07");
+      expect(screen.queryByText(/Save as default/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Sync SnapTrade Trades" }));
+
+      await waitFor(() =>
+        expect(mockSyncAccount).toHaveBeenCalledWith({
+          client,
+          path: { account_id: "st-account" },
+          query: { from_date: "20260707" },
+        }),
+      );
+    });
+
+    it("clearing the date requests full history (no from_date, no days)", async () => {
+      mockUseAccounts.mockReturnValue({
+        data: [
+          makeAccount({
+            id: "st-account",
+            name: "ST",
+            type: "snaptrade",
+            snaptrade_link: linked,
+            settings: {
+              sync_days: 30,
+              flex_from_date_preset: "ytd",
+              flex_custom_from_date: null,
+              snaptrade_last_sync_at: "2026-07-10T08:00:00Z",
+            },
+          }),
+        ],
+        isLoading: false,
+        isError: false,
+      });
+
+      renderForm();
+      fireEvent.change(screen.getByTestId("snaptrade-from-date"), { target: { value: "" } });
+      fireEvent.click(screen.getByRole("button", { name: "Sync SnapTrade Trades" }));
+
+      await waitFor(() =>
+        expect(mockSyncAccount).toHaveBeenCalledWith({
+          client,
+          path: { account_id: "st-account" },
+          query: {},
+        }),
+      );
+    });
+
+    it("starts empty (full history) when never synced and has no tabs or upload", () => {
+      mockUseAccounts.mockReturnValue({
+        data: [makeAccount({ type: "snaptrade", snaptrade_link: linked })],
+        isLoading: false,
+        isError: false,
+      });
+      const { container } = renderForm();
+
+      expect(screen.getByTestId("snaptrade-from-date")).toHaveValue("");
+      expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+      expect(container.querySelector('input[type="file"]')).toBeNull();
+    });
+
+    it("warns when the account is unlinked", () => {
+      mockUseAccounts.mockReturnValue({
+        data: [makeAccount({ type: "snaptrade", has_api_keys: false, snaptrade_link: null })],
+        isLoading: false,
+        isError: false,
+      });
+      renderForm();
+
+      expect(screen.getByTestId("snaptrade-unlinked-warning")).toBeInTheDocument();
+      expect(screen.queryByTestId("snaptrade-sync-button")).not.toBeInTheDocument();
+    });
+
+    it("shows the expired-authorization callout and reconnects in a new tab", async () => {
+      mockUseAccounts.mockReturnValue({
+        data: [makeAccount({ id: "st-account", type: "snaptrade", snaptrade_link: linked })],
+        isLoading: false,
+        isError: false,
+      });
+      mockSyncAccount.mockResolvedValueOnce({
+        data: undefined,
+        error: {
+          detail: { code: "SNAPTRADE_AUTHORIZATION_EXPIRED", message: "expired", authorization_id: "auth-9" },
+        },
+      } as never);
+      mockPortal.mockResolvedValueOnce({ data: { data: { redirect_uri: "https://portal.example/x" } }, error: null });
+      const openSpy = jest.spyOn(window, "open").mockImplementation(() => null);
+
+      renderForm();
+      fireEvent.click(screen.getByRole("button", { name: "Sync SnapTrade Trades" }));
+      expect(await screen.findByTestId("snaptrade-expired-callout")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("snaptrade-reconnect-brokerage"));
+
+      await waitFor(() => expect(openSpy).toHaveBeenCalledWith("https://portal.example/x", "_blank", "noopener,noreferrer"));
+      expect(mockPortal.mock.calls[0][0]).toMatchObject({
+        path: { portfolio_id: "portfolio-1" },
+        body: { account_id: "st-account", reconnect_authorization_id: "auth-9" },
+      });
+      openSpy.mockRestore();
+    });
+
+    it("surfaces reconnect portal errors when opening the reconnect URL fails", async () => {
+      mockUseAccounts.mockReturnValue({
+        data: [makeAccount({ id: "st-account", type: "snaptrade", snaptrade_link: linked })],
+        isLoading: false,
+        isError: false,
+      });
+      mockSyncAccount.mockResolvedValueOnce({
+        data: undefined,
+        error: {
+          detail: { code: "SNAPTRADE_AUTHORIZATION_EXPIRED", message: "expired", authorization_id: "auth-9" },
+        },
+      } as never);
+      mockPortal.mockResolvedValueOnce({ data: undefined, error: { detail: "SnapTrade unavailable" } });
+
+      renderForm();
+      fireEvent.click(screen.getByRole("button", { name: "Sync SnapTrade Trades" }));
+      expect(await screen.findByTestId("snaptrade-expired-callout")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("snaptrade-reconnect-brokerage"));
+
+      expect(await screen.findByTestId("snaptrade-reconnect-error")).toHaveTextContent("SnapTrade unavailable");
+    });
   });
 });

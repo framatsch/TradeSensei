@@ -40,6 +40,11 @@ import type { ImportResult, BrokerSyncResult, ResponseEnvelope, AccountType, Fle
 import { client } from "@/lib/api/client.gen";
 import { syncAccountApiV1BrokerSyncAccountIdPost } from "@/lib/api";
 import { extractApiError } from "@/lib/apiErrors";
+import {
+  SNAPTRADE_AUTHORIZATION_EXPIRED,
+  openPortalInNewTab,
+  useSnapTradePortalUrl,
+} from "@/hooks/useSnapTradeLink";
 
 /** Multipart upload via raw fetch — bypasses the JSON body serializer of the SDK client. */
 async function multipartPost(path: string, formData: FormData): Promise<ResponseEnvelope<ImportResult>> {
@@ -63,6 +68,7 @@ const TYPE_LABEL: Record<AccountType, string> = {
   schwab: "Schwab",
   ibkr: "IBKR",
   generic: "Other broker (generic file)",
+  snaptrade: "SnapTrade",
 };
 
 // Accepted file extensions per account type
@@ -71,6 +77,7 @@ const ACCOUNT_ACCEPT: Record<AccountType, string> = {
   schwab: ".json",
   manual: "",
   generic: ".json,.csv",
+  snaptrade: "",
 };
 
 // Human-readable format hint per account type
@@ -79,9 +86,32 @@ const ACCOUNT_FORMAT_HINT: Record<AccountType, string> = {
   schwab: "JSON files (Schwab Transactions)",
   manual: "",
   generic: "JSON or CSV (Trade Sensei Execution Format)",
+  snaptrade: "",
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
+
+/** SnapTrade refreshes daily with a one-day lag, so overlap the last sync by 3 days. */
+const SNAPTRADE_OVERLAP_DAYS = 3;
+
+/** `YYYY-MM-DD` of `lastSyncAt` minus the overlap, or "" (= full history) when never synced. */
+export function snaptradePrefillDate(lastSyncAt: string | null | undefined): string {
+  if (!lastSyncAt) return "";
+  const parsed = new Date(lastSyncAt);
+  if (Number.isNaN(parsed.getTime())) return "";
+  parsed.setUTCDate(parsed.getUTCDate() - SNAPTRADE_OVERLAP_DAYS);
+  return parsed.toISOString().slice(0, 10);
+}
+
+/** Returns the SnapTrade `{code, authorization_id}` detail of a 409, if the error carries one. */
+function snaptradeExpiredDetail(error: unknown): { authorization_id: string | null } | null {
+  if (!error || typeof error !== "object") return null;
+  const detail = (error as { detail?: unknown }).detail;
+  if (!detail || typeof detail !== "object") return null;
+  const d = detail as { code?: unknown; authorization_id?: unknown };
+  if (d.code !== SNAPTRADE_AUTHORIZATION_EXPIRED) return null;
+  return { authorization_id: typeof d.authorization_id === "string" ? d.authorization_id : null };
+}
 
 function getTodayYYYYMMDD(): string {
   const d = new Date();
@@ -139,11 +169,13 @@ export function ImportForm() {
   // ── Flex date-range state ──
   const [flexPreset, setFlexPreset] = useState<FlexFromDatePreset>("ytd");
   const [flexCustomDate, setFlexCustomDate] = useState<string>(getYTDFromDate());
+  const [snaptradeFrom, setSnaptradeFrom] = useState<string>("");
   const [saveSettingsLabel, setSaveSettingsLabel] = useState<"save" | "saving" | "saved">("save");
 
   const portfolioId = usePortfolioStore((state) => state.activePortfolioId);
   const { data: accounts, isLoading: loadingAccounts } = useAccounts(portfolioId ?? undefined);
   const updateAccount = useUpdateAccount(accountId);
+  const portalUrl = useSnapTradePortalUrl(portfolioId ?? undefined);
 
   const selectedAccount = accounts?.find((a) => a.id === accountId) ?? null;
   const accountType: AccountType | null = selectedAccount?.type ?? null;
@@ -158,6 +190,7 @@ export function ImportForm() {
     abortRef.current = false;
 
     const acc = accounts?.find((a) => a.id === id);
+    setSnaptradeFrom(snaptradePrefillDate(acc?.settings?.snaptrade_last_sync_at));
     // Default to sync tab when API keys exist, otherwise upload
     setActiveTab(acc?.has_api_keys ? "sync" : "upload");
     if (acc?.settings) {
@@ -299,12 +332,15 @@ export function ImportForm() {
       const cap = selectedAccount ? capabilityFor(selectedAccount.type) : null;
       const fromDateStr = getFlexFromDate();
       const days = computeDaysFromFromDate(fromDateStr);
+      const isSnaptrade = selectedAccount?.type === "snaptrade";
       const { data: syncData, error: syncErr } = await syncAccountApiV1BrokerSyncAccountIdPost({
         client,
         path: { account_id: accountId },
         query: {
-          days,
-          ...(cap?.syncParam.kind === "fromDate" ? { from_date: getFlexFromDate() } : {}),
+          ...(isSnaptrade ? {} : { days }),
+          // SnapTrade: an empty date means full history, so from_date is omitted entirely.
+          ...(isSnaptrade && snaptradeFrom ? { from_date: snaptradeFrom.replace(/-/g, "") } : {}),
+          ...(!isSnaptrade && cap?.syncParam.kind === "fromDate" ? { from_date: getFlexFromDate() } : {}),
           ...(overwriteManuallyEdited ? { overwrite_manually_edited: true } : {})
         }
       });
@@ -323,6 +359,18 @@ export function ImportForm() {
       void qc.invalidateQueries({ queryKey: ["accounts"] });
     },
   });
+
+  const expiredDetail = snaptradeExpiredDetail(syncError);
+
+  const handleReconnect = async () => {
+    const authorizationId = expiredDetail?.authorization_id ?? selectedAccount?.snaptrade_link?.authorization_id ?? null;
+    try {
+      const url = await portalUrl.mutateAsync({ account_id: accountId, reconnect_authorization_id: authorizationId });
+      openPortalInNewTab(url);
+    } catch {
+      /* surfaced through portalUrl.error below */
+    }
+  };
 
   const syncErrorMsg = (() => {
     if (!syncError) return null;
@@ -541,6 +589,104 @@ export function ImportForm() {
                 handleAbort={handleAbort}
                 handleReset={handleReset}
               />
+            </div>
+          ) : accountType === "snaptrade" ? (
+            <div className="solid-card p-6 space-y-4" data-testid="snaptrade-sync-card">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">Sync via SnapTrade</h3>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Fetch trades from the linked brokerage account. SnapTrade refreshes once a day, with a one-day delay.
+                </p>
+              </div>
+
+              {!selectedAccount.snaptrade_link || !selectedAccount.has_api_keys ? (
+                <div className="flex items-start gap-2 surface-caution rounded-md px-4 py-3" data-testid="snaptrade-unlinked-warning">
+                  <span className="text-warning text-sm leading-relaxed">
+                    ⚠ This SnapTrade account has no stored keys or is not linked to a brokerage sub-account. Open
+                    Settings → Accounts to add the keys and link a sub-account.
+                  </span>
+                </div>
+              ) : (
+                <>
+                  {!syncResult && (
+                    <div className="space-y-3">
+                      <div className="space-y-1">
+                        <label htmlFor="snaptrade-from-date" className="block text-xs font-medium text-muted-foreground">
+                          Start date (optional)
+                        </label>
+                        <input
+                          id="snaptrade-from-date"
+                          type="date"
+                          value={snaptradeFrom}
+                          onChange={(e) => setSnaptradeFrom(e.target.value)}
+                          disabled={isSyncing}
+                          className="px-3 py-2 bg-secondary border border-border rounded-md text-foreground text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-primary"
+                          data-testid="snaptrade-from-date"
+                        />
+                        <p className="text-[11px] text-muted-foreground">
+                          {snaptradeFrom
+                            ? "Prefilled from the last sync minus 3 days. Clear the field to re-sync the full history."
+                            : "Empty = full available history. Recommended for the first sync."}
+                        </p>
+                      </div>
+                      <label className="flex gap-2 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={overwriteManuallyEdited}
+                          onChange={(e) => setOverwriteManuallyEdited(e.target.checked)}
+                          disabled={isSyncing}
+                          className="w-4 h-4 rounded border-border accent-primary"
+                        />
+                        <span className="text-xs text-muted-foreground">Overwrite user modifications</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {expiredDetail ? (
+                    <div className="space-y-2 border border-dashed border-warning rounded-md px-4 py-3" data-testid="snaptrade-expired-callout">
+                      <p className="text-sm text-warning">
+                        The brokerage connection expired or was disabled. Reconnect it, then retry the sync.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleReconnect()}
+                        disabled={portalUrl.isPending}
+                        className="px-3 py-1.5 bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium rounded-md disabled:opacity-60"
+                        data-testid="snaptrade-reconnect-brokerage"
+                      >
+                        Reconnect brokerage
+                      </button>
+                      {portalUrl.error && (
+                        <p className="text-xs text-danger" data-testid="snaptrade-reconnect-error">
+                          {extractApiError(portalUrl.error, "Failed to open reconnect portal.")}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-muted-foreground">
+                        The portal opens in a new tab. Close it when done and click &ldquo;Sync SnapTrade Trades&rdquo; again.
+                      </p>
+                    </div>
+                  ) : (
+                    syncErrorMsg && (
+                      <p className="text-sm text-danger surface-danger border rounded-md px-3 py-2">{syncErrorMsg}</p>
+                    )
+                  )}
+
+                  {syncResult ? (
+                    <SyncResultPanel result={syncResult} onReset={() => setSyncResult(null)} />
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isSyncing}
+                      onClick={() => syncAccount()}
+                      className="flex items-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary/90 disabled:opacity-60 disabled:cursor-not-allowed text-primary-foreground font-medium rounded-md text-sm transition-colors"
+                      data-testid="snaptrade-sync-button"
+                    >
+                      {isSyncing && <Spinner size="sm" />}
+                      {isSyncing ? "Syncing…" : "Sync SnapTrade Trades"}
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           ) : accountType === "generic" && portfolioId ? (
             <GenericImportCard key={accountId} portfolioId={portfolioId} accountId={accountId} />

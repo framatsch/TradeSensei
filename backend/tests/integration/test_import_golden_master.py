@@ -51,9 +51,9 @@ from app.models.trade_note import TradeNote
 from app.models.trade_taxonomy import TradeTaxonomy
 from app.services.audit_service import AuditEventService
 from app.services.broker_service import BrokerService
+from app.services.brokers.contracts import BrokerType
 from app.services.import_service import ImportService
 from app.utils.encryption import encrypt_token
-from app.services.brokers.contracts import BrokerType
 from tests.utils.import_snapshot import (
     capture_import_state,
     dump_snapshot,
@@ -535,3 +535,83 @@ async def test_schwab_sync_golden_master(client: AsyncClient, db_session: AsyncS
         **_compact({"first_sync": first, "second_sync": second}),
     }
     _assert_golden("sync__schwab", snapshot)
+
+
+# ─── SnapTrade ────────────────────────────────────────────────────────────────
+
+_SNAPTRADE_FIXTURE = _BACKEND_TESTS / "fixtures" / "snaptrade" / "synthetic_stock_and_option.json"
+_SNAPTRADE_PROPERTIES = {
+    "snaptrade_client_id": "client-id",
+    "snaptrade_consumer_key": "consumer-key",
+    "snaptrade_account_id": "synthetic-acc-1",
+    "snaptrade_authorization_id": "auth-1",
+}
+
+
+def _snaptrade_envelope() -> dict[str, Any]:
+    payload: dict[str, Any] = json.loads(_SNAPTRADE_FIXTURE.read_text(encoding="utf-8"))
+    return payload
+
+
+async def test_snaptrade_sync_golden_master(client: AsyncClient, db_session: AsyncSession) -> None:
+    _, user_id, _, account_id = await _new_account(client, "snaptrade")
+    await _add_properties(db_session, account_id, _SNAPTRADE_PROPERTIES)
+    transactions = _snaptrade_envelope()["transactions"]
+    get_authorization = AsyncMock(return_value={"id": "auth-1", "disabled": False})
+    get_transactions = AsyncMock(return_value=transactions)
+    get_orders = AsyncMock(return_value=[])
+    with (
+        patch("app.utils.snaptrade_client.SnapTradeClient.get_authorization", get_authorization),
+        patch("app.utils.snaptrade_client.SnapTradeClient.get_transactions", get_transactions),
+        patch("app.utils.snaptrade_client.SnapTradeClient.get_orders", get_orders),
+    ):
+        first = await _run_sync(db_session, user_id=user_id, account_id=account_id, days=30)
+        second = await _run_sync(db_session, user_id=user_id, account_id=account_id, days=30, from_date="20261101")
+    snapshot = {
+        "authorization_calls": [call.args for call in get_authorization.await_args_list],
+        # Only account and start date are stable; the end date is "today".
+        "transactions_calls": [{"account": call.args[0], "start": str(call.args[1])} for call in get_transactions.await_args_list],
+        **_compact({"first_sync": first, "second_sync": second}),
+    }
+    _assert_golden("sync__snaptrade", snapshot)
+
+
+async def test_snaptrade_file_golden_master(client: AsyncClient, db_session: AsyncSession) -> None:
+    _, user_id, portfolio_id, account_id = await _new_account(client, "snaptrade")
+    await _add_properties(db_session, account_id, _SNAPTRADE_PROPERTIES)
+    content = _SNAPTRADE_FIXTURE.read_bytes()
+    first = await _run_import(
+        db_session,
+        content=content,
+        filename="snaptrade.json",
+        broker=BrokerType.SNAPTRADE,
+        portfolio_id=portfolio_id,
+        account_id=account_id,
+        user_id=user_id,
+    )
+    second = await _run_import(
+        db_session,
+        content=content,
+        filename="snaptrade.json",
+        broker=BrokerType.SNAPTRADE,
+        portfolio_id=portfolio_id,
+        account_id=account_id,
+        user_id=user_id,
+    )
+    _assert_golden("file__snaptrade", _compact({"first_import": first, "second_import": second}))
+
+
+async def test_snaptrade_file_for_other_sub_account_is_rejected(client: AsyncClient, db_session: AsyncSession) -> None:
+    _, user_id, portfolio_id, account_id = await _new_account(client, "snaptrade")
+    await _add_properties(db_session, account_id, {**_SNAPTRADE_PROPERTIES, "snaptrade_account_id": "someone-else"})
+    outcome = await _run_import(
+        db_session,
+        content=_SNAPTRADE_FIXTURE.read_bytes(),
+        filename="snaptrade.json",
+        broker=BrokerType.SNAPTRADE,
+        portfolio_id=portfolio_id,
+        account_id=account_id,
+        user_id=user_id,
+    )
+    assert "error" in outcome
+    assert outcome["state"]["raw_transactions"] == []

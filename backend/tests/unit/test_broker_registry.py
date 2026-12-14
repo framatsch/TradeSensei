@@ -86,6 +86,7 @@ def test_every_registered_file_adapter_returns_a_batch() -> None:
     samples = {
         BrokerType.IBKR: (_FIXTURES / "ibkr" / "combo_flip_edge_cases.xml").read_bytes(),
         BrokerType.SCHWAB: (_FIXTURES / "schwab" / "schwab_golden_multi_account.json").read_bytes(),
+        BrokerType.SNAPTRADE: (_FIXTURES / "snaptrade" / "synthetic_stock_and_option.json").read_bytes(),
         BrokerType.GENERIC: ibkr_fixture_to_generic((_FIXTURES / "ibkr" / "combo_flip_edge_cases.xml").read_bytes(), "fixture.xml"),
     }
     for adapter in registered_adapters():

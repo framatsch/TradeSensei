@@ -25,6 +25,7 @@ const CAPABILITY_MAP: Record<AccountType, BrokerImportCapability> = {
   schwab: { maxWindowDays: 365, syncParam: { kind: "days" } },
   manual: { maxWindowDays: 0, syncParam: { kind: "days" } },
   generic: { maxWindowDays: 0, syncParam: { kind: "none" } },
+  snaptrade: { maxWindowDays: 0, syncParam: { kind: "fromDate" } },
 };
 
 export function capabilityFor(accountType: AccountType): BrokerImportCapability {

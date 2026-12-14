@@ -52,6 +52,7 @@ class AccountType(StrEnum):
     SCHWAB = "schwab"
     IBKR = "ibkr"
     GENERIC = "generic"
+    SNAPTRADE = "snaptrade"
 
 
 class Account(Base):

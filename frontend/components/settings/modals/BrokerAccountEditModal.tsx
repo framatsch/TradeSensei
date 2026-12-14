@@ -29,12 +29,14 @@ import { extractApiError } from "@/lib/apiErrors";
 import type { Account, AccountType } from "@/lib/types";
 import type { AccountUpdate } from "@/lib/api/types.gen";
 import { SchwabConnectSection } from "./SchwabConnectSection";
+import { SnapTradeLinkSection } from "./SnapTradeLinkSection";
 import { useClearAccountTrades } from "@/hooks/useAccounts";
 import { AccountClearTradesModal } from "../../accounts/AccountClearTradesModal";
 
 const BROKER_TYPE_LABELS: Record<string, string> = {
   ibkr: "IBKR",
   schwab: "Schwab",
+  snaptrade: "SnapTrade",
   manual: "Manual",
   generic: "Other broker (generic file)",
 };
@@ -42,12 +44,17 @@ const BROKER_TYPE_LABELS: Record<string, string> = {
 const BROKER_TYPE_BADGES: Record<string, string> = {
   ibkr: "bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] text-primary border border-[color-mix(in_srgb,var(--primary)_20%,transparent)]",
   schwab: "bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] text-primary border border-[color-mix(in_srgb,var(--primary)_20%,transparent)]",
+  snaptrade: "bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] text-primary border border-[color-mix(in_srgb,var(--primary)_20%,transparent)]",
   manual: "bg-secondary text-muted-foreground border border-border",
   generic: "bg-secondary text-muted-foreground border border-border",
 };
 
 const CREDENTIAL_FIELDS: Record<Exclude<AccountType, "manual">, { key: string; label: string }[] | null> = {
   generic: null,
+  snaptrade: [
+    { key: "snaptrade_client_id", label: "Client ID" },
+    { key: "snaptrade_consumer_key", label: "Consumer Key" },
+  ],
   schwab: [
     { key: "schwab_app_key", label: "App Key" },
     { key: "schwab_app_secret", label: "App Secret" },
@@ -80,6 +87,8 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
   const [isActive, setIsActive] = useState(account.is_active);
   const [showDangerZone, setShowDangerZone] = useState(false);
   const [showCredentials, setShowCredentials] = useState<Record<string, boolean>>({});
+  // Keys the backend stores but never returns (e.g. the SnapTrade consumer key).
+  const [storedWriteOnlyKeys, setStoredWriteOnlyKeys] = useState<string[]>([]);
   
   const [confirmName, setConfirmName] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -95,6 +104,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
     let cancelled = false;
     if (!portfolioId || account.type === "manual" || account.type === "generic") {
       setCredentials({});
+      setStoredWriteOnlyKeys([]);
       return;
     }
 
@@ -112,6 +122,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
         return;
       }
 
+      setStoredWriteOnlyKeys(data.data.stored_write_only_keys ?? []);
       const normalized = Object.fromEntries(
         Object.entries(data.data.properties).map(([key, value]) => [key.toLowerCase(), value as string])
       );
@@ -130,10 +141,11 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
       const filledCredentials = Object.fromEntries(
         Object.entries(credentials).filter(([, v]) => v.trim() !== "")
       );
-      const payload: AccountUpdate = {
-        name: name.trim(),
-        account_number: accountNumber.trim() || null,
-      };
+      // SnapTrade takes the account number from the linked sub-account; never send it.
+      const payload: AccountUpdate =
+        account.type === "snaptrade"
+          ? { name: name.trim() }
+          : { name: name.trim(), account_number: accountNumber.trim() || null };
       if (account.type !== "generic" && Object.keys(filledCredentials).length > 0) {
         payload.properties = filledCredentials;
       }
@@ -337,7 +349,9 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
               <div>
                 <p className="text-xs font-semibold text-muted-foreground">API Credentials</p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Stored credentials are loaded for review and can be edited.
+                  {account.type === "snaptrade"
+                    ? "The Consumer Key is write-only: leave it empty to keep the stored key."
+                    : "Stored credentials are loaded for review and can be edited."}
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -353,7 +367,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
                         autoComplete="off"
                         value={credentials[field.key] ?? ""}
                         onChange={(e) => handleCredentialChange(field.key, e.target.value)}
-                        placeholder=""
+                        placeholder={storedWriteOnlyKeys.includes(field.key) ? "stored" : ""}
                         className={`${INPUT_CLASS} pr-10`}
                         data-testid={`credential-${field.key}`}
                       />
@@ -402,6 +416,8 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
           )}
 
           {account.type === "schwab" && <SchwabConnectSection account={account} />}
+
+          {account.type === "snaptrade" && <SnapTradeLinkSection account={account} />}
 
           {account.type === "generic" && (
             <p className="text-xs text-muted-foreground">

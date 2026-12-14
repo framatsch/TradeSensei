@@ -49,6 +49,11 @@ const TYPE_BADGE: Record<AccountType, { label: string; className: string }> = {
     className:
       "bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] text-primary border border-[color-mix(in_srgb,var(--primary)_20%,transparent)]",
   },
+  snaptrade: {
+    label: "SnapTrade",
+    className:
+      "bg-[color-mix(in_srgb,var(--primary)_10%,transparent)] text-primary border border-[color-mix(in_srgb,var(--primary)_20%,transparent)]",
+  },
 };
 
 function TypeBadge({ type, hasApiKeys }: { type: AccountType; hasApiKeys: boolean }) {

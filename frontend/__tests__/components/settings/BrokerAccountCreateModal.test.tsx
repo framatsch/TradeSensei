@@ -204,7 +204,7 @@ describe("BrokerAccountCreateModal", () => {
 
   it("submit calls create account API and closes modal", async () => {
     (api.createAccountApiV1PortfoliosPortfolioIdAccountsPost as jest.Mock).mockResolvedValue({
-      data: {},
+      data: { data: { id: "acc-new" } },
       error: null,
     });
 

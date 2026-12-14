@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [backend] New **SnapTrade** broker (`snaptrade` account type) that syncs one SnapTrade brokerage sub-account per account through the existing import pipeline, using the user's own Personal key. Supports equities, options and option expiration/assignment/exercise as price-0 closes; dividends, fees and transfers are skipped, splits produce a warning. Re-syncs are idempotent.
+- [backend] Best-effort execution timestamp enrichment from `/orders/v2` (up to 90 days) for brokers returning date-only SnapTrade transactions (e.g. Schwab `00:00:00Z`), with a `+1s` same-day closing-leg fallback so FIFO ordering stays accurate.
+- [backend] Request signing, pagination, a per-sub-account rate limiter and `429`/5xx retry handling in `app/utils/snaptrade_client.py`.
+- [backend] New endpoints under `/api/v1/portfolios/{pid}/accounts`: `GET snaptrade/credential-sources`, `POST snaptrade/sub-accounts`, `POST snaptrade/portal-url`, `PUT`/`DELETE {account_id}/snaptrade-link`. `AccountCreate.copy_credentials_from_account_id` reuses a stored key server-side.
+- [backend] The SnapTrade Consumer Key is write-only: `GET .../credentials` no longer returns it and reports `stored_write_only_keys` instead; blank values on `PATCH` keep the stored key.
+- [backend] A disabled or expired brokerage connection now returns HTTP `409` with `detail={code: "SNAPTRADE_AUTHORIZATION_EXPIRED", message, authorization_id}` from sync and test-connection.
+- [frontend] SnapTrade support in the create/edit account dialogs (key reuse, sub-account picker, connect/reconnect in a new tab, link/unlink) and on the Import page (optional start date, full history when empty, reconnect callout).
+- [docs] Added `docs/snaptrade-setup.md`, a user-guide section and updated help text.
+- [db] Alembic migration adding `snaptrade` to the `accounttype` enum.
+
+### Changed
+- [backend] `AccountRepository.update_settings` now merges partial settings instead of overwriting the JSONB column, so a `sync_days` update keeps `snaptrade_last_sync_at` and vice versa.
+
 ## [1.23.0] - 2026-12-02
 
 ### Added

@@ -15,7 +15,7 @@
 
 "use client";
 
-import { useState, useId } from "react";
+import { useState, useId, useMemo } from "react";
 import { useQueryClient, useMutation } from "@tanstack/react-query";
 import { X, Loader2, Eye, EyeOff } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -24,16 +24,27 @@ import { createAccountApiV1PortfoliosPortfolioIdAccountsPost } from "@/lib/api/i
 import { extractApiError } from "@/lib/apiErrors";
 import type { AccountType } from "@/lib/types";
 import type { AccountCreate } from "@/lib/api/types.gen";
+import {
+  useLinkSnapTradeAccount,
+  useSnapTradeCredentialSources,
+  type SnapTradeCredentialsInput,
+} from "@/hooks/useSnapTradeLink";
+import { SnapTradeLinkPicker } from "./SnapTradeLinkPicker";
 
 const BROKER_TYPE_OPTIONS: { value: AccountType; label: string }[] = [
   { value: "manual", label: "Manual" },
   { value: "schwab", label: "Charles Schwab" },
   { value: "ibkr", label: "Interactive Brokers (IBKR)" },
+  { value: "snaptrade", label: "SnapTrade (Schwab, IBKR, …)" },
   { value: "generic", label: "Other broker (generic file)" },
 ];
 
 const CREDENTIAL_FIELDS: Record<Exclude<AccountType, "manual">, { key: string; label: string }[] | null> = {
   generic: null,
+  snaptrade: [
+    { key: "snaptrade_client_id", label: "Client ID" },
+    { key: "snaptrade_consumer_key", label: "Consumer Key" },
+  ],
   schwab: [
     { key: "schwab_app_key", label: "App Key" },
     { key: "schwab_app_secret", label: "App Secret" },
@@ -66,7 +77,28 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
   const [testMessage, setTestMessage] = useState("");
   const [testing, setTesting] = useState(false);
   const [showCredentials, setShowCredentials] = useState<Record<string, boolean>>({});
+  const [credMode, setCredMode] = useState<"reuse" | "manual">("reuse");
+  const [sourceId, setSourceId] = useState("");
+  const [selectedSubId, setSelectedSubId] = useState("");
+  // Set once the account exists; a retry after a failed link must not create a duplicate.
+  const [createdAccountId, setCreatedAccountId] = useState<string | null>(null);
   const uid = useId();
+
+  const isSnapTrade = type === "snaptrade";
+  const sources = useSnapTradeCredentialSources(portfolioId, isSnapTrade);
+  const linkMutation = useLinkSnapTradeAccount();
+  const availableSources = useMemo(() => sources.data ?? [], [sources.data]);
+  const reuse = isSnapTrade && availableSources.length > 0 && credMode === "reuse";
+  const selectedSource = reuse ? (availableSources.find((src) => src.account_id === sourceId) ?? availableSources[0]) : null;
+  const credentialsLocked = createdAccountId !== null;
+
+  const snaptradeCredentials: SnapTradeCredentialsInput | null = useMemo(() => {
+    if (selectedSource) return { account_id: selectedSource.account_id };
+    const id = credentials["snaptrade_client_id"]?.trim();
+    const key = credentials["snaptrade_consumer_key"]?.trim();
+    return id && key ? { properties: { snaptrade_client_id: id, snaptrade_consumer_key: key } } : null;
+  }, [selectedSource, credentials]);
+  const pickerResetKey = selectedSource ? `reuse:${selectedSource.account_id}` : `manual:${credentials["snaptrade_client_id"] ?? ""}:${credentials["snaptrade_consumer_key"] ?? ""}`;
 
   const createMutation = useMutation({
     mutationFn: async () => {
@@ -75,34 +107,46 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
       );
       const properties = Object.keys(filledCredentials).length > 0 ? filledCredentials : null;
 
-      const payload: AccountCreate = {
-        name: name.trim(),
-        account_number: accountNumber.trim() || undefined,
-        type,
-        properties: type === "generic" ? null : properties,
-        portfolio_id: portfolioId,
-        settings: type === "generic" ? undefined : {
+      let accountId = createdAccountId;
+      if (!accountId) {
+        const payload: AccountCreate = {
+          name: name.trim(),
+          account_number: isSnapTrade ? undefined : accountNumber.trim() || undefined,
+          type,
+          properties: type === "generic" || selectedSource ? null : properties,
+          ...(selectedSource ? { copy_credentials_from_account_id: selectedSource.account_id } : {}),
+          portfolio_id: portfolioId,
+          settings: type === "generic" || isSnapTrade ? undefined : {
           sync_days: 30,
           flex_from_date_preset: "ytd" as const,
           flex_custom_from_date: syncStartDate.replace(/-/g, ""),
-        },
-      };
+          },
+        };
 
-      const { data, error: err } = await createAccountApiV1PortfoliosPortfolioIdAccountsPost({
-        path: { portfolio_id: portfolioId },
-        body: payload,
-      });
-      if (err || !data) throw err ?? new Error("Failed to create account");
-      return data;
+        const { data, error: err } = await createAccountApiV1PortfoliosPortfolioIdAccountsPost({
+          path: { portfolio_id: portfolioId },
+          body: payload,
+        });
+        if (err || !data) throw err ?? new Error("Failed to create account");
+        accountId = data.data.id;
+        setCreatedAccountId(accountId);
+      }
+
+      if (isSnapTrade && selectedSubId) {
+        await linkMutation.mutateAsync({ portfolioId, accountId, snaptradeAccountId: selectedSubId });
+      }
+      return accountId;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["accounts", portfolioId] });
-      qc.invalidateQueries({ queryKey: ["portfolios"] });
       toast.success("Account created");
       onClose();
     },
     onError: (err: unknown) => {
       setError(extractApiError(err, "Failed to create account"));
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["accounts", portfolioId] });
+      qc.invalidateQueries({ queryKey: ["portfolios"] });
     },
   });
 
@@ -123,11 +167,13 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
         : {};
 
       const { error: testErr } = await client.post<unknown, unknown, false>({
-        url: `/api/v1/portfolios/${portfolioId}/accounts/test-connection`,
-        body: {
-          type,
-          properties: Object.keys(credValues).length > 0 ? credValues : null,
-        },
+        url: `/api/v1/portfolios/${selectedSource?.portfolio_id ?? portfolioId}/accounts/test-connection`,
+        body: selectedSource
+          ? { type, account_id: selectedSource.account_id }
+          : {
+              type,
+              properties: Object.keys(credValues).length > 0 ? credValues : null,
+            },
       });
 
       if (testErr) {
@@ -158,7 +204,7 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
     createMutation.mutate();
   };
 
-  const credentialFields = type !== "manual" ? CREDENTIAL_FIELDS[type] : null;
+  const credentialFields = type !== "manual" && !reuse ? CREDENTIAL_FIELDS[type] : null;
   const canSubmit = name.trim().length > 0 && !createMutation.isPending;
 
   return (
@@ -209,7 +255,10 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
                 if (!option) return;
                 setType(option.value);
                 setCredentials({});
+                setTestResult(null);
+                setSelectedSubId("");
               }}
+              disabled={credentialsLocked}
               className={INPUT_CLASS}
               data-testid="broker-type-select"
             >
@@ -221,7 +270,7 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
             </select>
           </div>
 
-          {(type === "ibkr" || type === "schwab") && (
+          {(type === "ibkr" || type === "schwab") && !isSnapTrade && (
             <div>
               <label htmlFor={`${uid}-account-number`} className={LABEL_CLASS}>
                 Account Number
@@ -235,6 +284,85 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
                 className={INPUT_CLASS}
                 data-testid="account-number-input"
               />
+            </div>
+          )}
+
+          {isSnapTrade && (
+            <div className="border border-border rounded-lg p-4 space-y-2">
+              <p className="text-xs text-muted-foreground" data-testid="snaptrade-personal-key-hint">
+                Use a free SnapTrade Personal key from the SnapTrade Dashboard. Personal keys are meant for your own
+                accounts, i.e. a self-hosted instance. Data is refreshed daily with a one-day delay.
+              </p>
+              {availableSources.length > 0 && (
+                <fieldset className="space-y-2" disabled={credentialsLocked}>
+                  <legend className="text-xs font-semibold text-muted-foreground">API key</legend>
+                  <label className="flex items-center gap-2 text-sm text-foreground">
+                    <input
+                      type="radio"
+                      name={`${uid}-cred-mode`}
+                      checked={credMode === "reuse"}
+                      onChange={() => {
+                        setCredMode("reuse");
+                        setTestResult(null);
+                      }}
+                      data-testid="snaptrade-mode-reuse"
+                    />
+                    Reuse key from existing SnapTrade account
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-foreground">
+                    <input
+                      type="radio"
+                      name={`${uid}-cred-mode`}
+                      checked={credMode === "manual"}
+                      onChange={() => {
+                        setCredMode("manual");
+                        setTestResult(null);
+                      }}
+                      data-testid="snaptrade-mode-manual"
+                    />
+                    Enter new API key
+                  </label>
+                  {reuse && (
+                    <select
+                      aria-label="Existing SnapTrade account"
+                      value={selectedSource?.account_id ?? ""}
+                      onChange={(e) => {
+                        setSourceId(e.target.value);
+                        setTestResult(null);
+                      }}
+                      className={INPUT_CLASS}
+                      data-testid="snaptrade-source-select"
+                    >
+                      {availableSources.map((src) => (
+                        <option key={src.account_id} value={src.account_id}>
+                          {`${src.account_name} (${src.portfolio_name}) — ${src.client_id}${src.is_active ? "" : " (Inactive)"}`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </fieldset>
+              )}
+            </div>
+          )}
+
+          {isSnapTrade && reuse && (
+            <div className="border border-border rounded-lg p-4 space-y-3">
+              <button
+                type="button"
+                onClick={handleTestConnection}
+                disabled={testing}
+                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-border rounded-md hover:bg-muted/50 disabled:opacity-50 transition-colors text-foreground"
+                data-testid="test-connection-button"
+              >
+                {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Test Connection
+              </button>
+              {testResult === "success" && (
+                <p className="text-xs text-success" data-testid="test-connection-success">{testMessage}</p>
+              )}
+              {testResult === "error" && (
+                <p className="text-xs text-danger" data-testid="test-connection-error">{testMessage}</p>
+              )}
             </div>
           )}
 
@@ -257,6 +385,7 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
                         id={`cred-${field.key}`}
                         type={showCredentials[field.key] ? "text" : "password"}
                         autoComplete="off"
+                        disabled={credentialsLocked}
                         value={credentials[field.key] ?? ""}
                         onChange={(e) => handleCredentialChange(field.key, e.target.value)}
                         placeholder=""
@@ -307,6 +436,19 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
             </div>
           )}
 
+          {isSnapTrade && (
+            <div className="border border-border rounded-lg p-4">
+              <SnapTradeLinkPicker
+                portfolioId={selectedSource?.portfolio_id ?? portfolioId}
+                credentials={snaptradeCredentials}
+                resetKey={pickerResetKey}
+                disabled={createMutation.isPending}
+                selectedId={selectedSubId}
+                onSelect={setSelectedSubId}
+              />
+            </div>
+          )}
+
           {type === "manual" && (
             <div className="border border-border rounded-lg p-4">
               <p className="text-xs text-muted-foreground">No credentials required for manual accounts</p>
@@ -321,7 +463,7 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
             </div>
           )}
 
-          {type !== "generic" && (
+          {type !== "generic" && !isSnapTrade && (
             <div className="border border-border rounded-lg p-4 space-y-3">
               <p className="text-xs font-semibold text-muted-foreground">Import Settings</p>
               <div>
@@ -361,7 +503,7 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
               className="px-4 py-2 text-sm font-medium bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 transition-colors"
               data-testid="submit-create-account"
             >
-              {createMutation.isPending ? "Creating..." : "Create Account"}
+              {createMutation.isPending ? "Creating..." : credentialsLocked ? "Retry link" : "Create Account"}
             </button>
           </div>
         </form>

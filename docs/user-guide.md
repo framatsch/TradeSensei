@@ -112,6 +112,14 @@ You are signed out and land on the sign-in page with the note "Your account has 
 - **"Confirmation does not match your username."** Type the username exactly as shown in the dialog.
 - **Cancel** or **Esc** closes the dialog and clears what you typed.
 
+## Import from SnapTrade
+
+Link a Schwab, IBKR or other brokerage through SnapTrade with your own Personal
+key: create a **SnapTrade** account in Settings, connect and link a sub-account,
+then sync it from the **Import** page. Leave the start date empty for the first
+sync (full history). See [`docs/snaptrade-setup.md`](snaptrade-setup.md) for the
+full setup, reconnect/unlink behavior and what is skipped.
+
 ## Import from other brokers
 
 Trade Sensei imports executions from any broker through the **Trade Sensei

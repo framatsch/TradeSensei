@@ -18,14 +18,20 @@ All endpoints require a valid Bearer token.
 """
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Any, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import require_portfolio_owner
 from app.core.deps import get_current_user, get_session_with_rls
-from app.core.exceptions import AccountNotFoundError, ConfigurationError
+from app.core.exceptions import (
+    AccountLinkConflictError,
+    AccountNotFoundError,
+    BrokerReauthorizationRequiredError,
+    ConfigurationError,
+    UpstreamServiceUnavailableError,
+)
 from app.models.user import User
 from app.schemas.account import (
     AccountCreate,
@@ -37,8 +43,17 @@ from app.schemas.account import (
 from app.schemas.broker import BrokerConnectionTestRequest, BrokerConnectionTestResult
 from app.schemas.common import CursorPage, ResponseEnvelope
 from app.schemas.imports import ClearTradesResult
+from app.schemas.snaptrade import (
+    SnapTradeCredentialSource,
+    SnapTradeCredentialsRequest,
+    SnapTradeLinkRequest,
+    SnapTradePortalUrlRequest,
+    SnapTradePortalUrlResponse,
+    SnapTradeSubAccount,
+)
 from app.services.account_service import AccountService
 from app.services.broker_service import BrokerService
+from app.services.snaptrade_link_service import SnapTradeLinkService
 
 router = APIRouter(
     prefix="/portfolios/{portfolio_id}/accounts",
@@ -106,18 +121,163 @@ async def list_accounts(
     return ResponseEnvelope[CursorPage[AccountRead]](data=page)
 
 
+def _get_snaptrade_service(
+    session: Annotated[AsyncSession, Depends(get_session_with_rls)],
+) -> SnapTradeLinkService:
+    """FastAPI dependency that constructs a :class:`SnapTradeLinkService`."""
+    return SnapTradeLinkService(session)
+
+
+_NOT_FOUND = {"description": "Account not found (or owned by another user)."}
+_SNAPTRADE_ERRORS: dict[int | str, dict[str, Any]] = {
+    401: {"description": "Missing or invalid Bearer token."},
+    404: _NOT_FOUND,
+    409: {"description": "Reauthorization required, or the link would violate the 1:1 rule."},
+    422: {"description": "Not a SnapTrade account, or the request failed validation."},
+    503: {"description": "SnapTrade is rate limiting or unavailable."},
+}
+
+
+def _raise_snaptrade_error(exc: Exception) -> NoReturn:
+    """Translate SnapTrade service errors into HTTP responses."""
+    if isinstance(exc, AccountNotFoundError):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    if isinstance(exc, AccountLinkConflictError):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if isinstance(exc, BrokerReauthorizationRequiredError):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc), "authorization_id": exc.authorization_id},
+        ) from exc
+    if isinstance(exc, UpstreamServiceUnavailableError):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    if isinstance(exc, ConfigurationError):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+    raise exc
+
+
+@router.get(
+    "/snaptrade/credential-sources",
+    response_model=ResponseEnvelope[list[SnapTradeCredentialSource]],
+    summary="List Reusable SnapTrade Credential Sources",
+    description=("Return the caller's own SnapTrade accounts (all portfolios) with complete stored credentials. The consumer key is never returned."),
+    response_description="Credential sources wrapped in a response envelope.",
+    responses={401: _SNAPTRADE_ERRORS[401]},
+)
+async def list_snaptrade_credential_sources(
+    current_user: Annotated[User, Depends(get_current_user)],
+    service: Annotated[SnapTradeLinkService, Depends(_get_snaptrade_service)],
+) -> ResponseEnvelope[list[SnapTradeCredentialSource]]:
+    """List owned SnapTrade accounts whose key can be reused."""
+    return ResponseEnvelope[list[SnapTradeCredentialSource]](data=await service.list_credential_sources(current_user.id))
+
+
+@router.post(
+    "/snaptrade/sub-accounts",
+    response_model=ResponseEnvelope[list[SnapTradeSubAccount]],
+    summary="List SnapTrade Sub-Accounts",
+    description=(
+        "Discover the brokerage sub-accounts visible to a SnapTrade Personal key, including which of the caller's "
+        "own accounts they are already linked to. Credentials come from the body, else from the stored account."
+    ),
+    response_description="Sub-accounts wrapped in a response envelope.",
+    responses=_SNAPTRADE_ERRORS,
+)
+async def list_snaptrade_sub_accounts(
+    payload: SnapTradeCredentialsRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    service: Annotated[SnapTradeLinkService, Depends(_get_snaptrade_service)],
+) -> ResponseEnvelope[list[SnapTradeSubAccount]]:
+    """List SnapTrade sub-accounts for the supplied or stored credentials."""
+    try:
+        data = await service.list_sub_accounts(current_user.id, payload)
+    except (AccountNotFoundError, ConfigurationError) as exc:
+        _raise_snaptrade_error(exc)
+    return ResponseEnvelope[list[SnapTradeSubAccount]](data=data)
+
+
+@router.post(
+    "/snaptrade/portal-url",
+    response_model=ResponseEnvelope[SnapTradePortalUrlResponse],
+    summary="Create a SnapTrade Connection Portal URL",
+    description="Return a Connection Portal URL (valid for about five minutes) to connect or reconnect a brokerage.",
+    response_description="Portal URL wrapped in a response envelope.",
+    responses=_SNAPTRADE_ERRORS,
+)
+async def create_snaptrade_portal_url(
+    payload: SnapTradePortalUrlRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    service: Annotated[SnapTradeLinkService, Depends(_get_snaptrade_service)],
+) -> ResponseEnvelope[SnapTradePortalUrlResponse]:
+    """Create a Connection Portal URL."""
+    try:
+        data = await service.portal_url(current_user.id, payload)
+    except (AccountNotFoundError, ConfigurationError) as exc:
+        _raise_snaptrade_error(exc)
+    return ResponseEnvelope[SnapTradePortalUrlResponse](data=data)
+
+
+@router.put(
+    "/{account_id}/snaptrade-link",
+    response_model=ResponseEnvelope[AccountRead],
+    summary="Link a SnapTrade Sub-Account",
+    description=(
+        "Link the account to one SnapTrade sub-account (strictly 1:1). Switching to a different sub-account is rejected once the account holds trades."
+    ),
+    response_description="The updated account wrapped in a response envelope.",
+    responses=_SNAPTRADE_ERRORS,
+)
+async def link_snaptrade_account(
+    portfolio_id: uuid.UUID,
+    account_id: uuid.UUID,
+    payload: SnapTradeLinkRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    service: Annotated[SnapTradeLinkService, Depends(_get_snaptrade_service)],
+) -> ResponseEnvelope[AccountRead]:
+    """Link the account to a SnapTrade sub-account."""
+    try:
+        account = await service.link(account_id, current_user.id, portfolio_id, payload.snaptrade_account_id)
+    except (AccountNotFoundError, AccountLinkConflictError, ConfigurationError) as exc:
+        _raise_snaptrade_error(exc)
+    return ResponseEnvelope[AccountRead](data=account)
+
+
+@router.delete(
+    "/{account_id}/snaptrade-link",
+    response_model=ResponseEnvelope[AccountRead],
+    summary="Unlink a SnapTrade Sub-Account",
+    description="Remove the active link. Trades, journal entries and credentials are kept.",
+    response_description="The updated account wrapped in a response envelope.",
+    responses=_SNAPTRADE_ERRORS,
+)
+async def unlink_snaptrade_account(
+    portfolio_id: uuid.UUID,
+    account_id: uuid.UUID,
+    current_user: Annotated[User, Depends(get_current_user)],
+    service: Annotated[SnapTradeLinkService, Depends(_get_snaptrade_service)],
+) -> ResponseEnvelope[AccountRead]:
+    """Unlink the account from its SnapTrade sub-account."""
+    try:
+        account = await service.unlink(account_id, current_user.id, portfolio_id)
+    except (AccountNotFoundError, ConfigurationError) as exc:
+        _raise_snaptrade_error(exc)
+    return ResponseEnvelope[AccountRead](data=account)
+
+
 @router.post(
     "/test-connection",
     response_model=ResponseEnvelope[BrokerConnectionTestResult],
     summary="Test Broker API Connection",
-    description=("Validate supplied (or stored) broker credentials for IBKR or Schwab without creating or updating an account."),
+    description=("Validate supplied (or stored) broker credentials for IBKR, Schwab or SnapTrade without creating or updating an account."),
     response_description="Credential validation result wrapped in a response envelope.",
     responses={
         200: {"description": "Connection test succeeded."},
         400: {"description": "Credential validation failed."},
         401: {"description": "Missing or invalid Bearer token."},
         404: {"description": "Account not found when account_id is provided."},
+        409: {"description": "SnapTrade brokerage authorization expired or disabled."},
         422: {"description": "Request payload failed schema validation."},
+        503: {"description": "Upstream broker API is rate limiting or unavailable."},
     },
 )
 async def test_connection(
@@ -135,6 +295,13 @@ async def test_connection(
         )
     except AccountNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.") from exc
+    except UpstreamServiceUnavailableError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except BrokerReauthorizationRequiredError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": str(exc), "authorization_id": exc.authorization_id},
+        ) from exc
     except ConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return ResponseEnvelope[BrokerConnectionTestResult](data=result)
@@ -178,7 +345,12 @@ async def create_account(
         :class:`AccountRead` DTO.
     """
     account_payload = payload.model_copy(update={"portfolio_id": portfolio_id})
-    account = await service.create_account(account_payload, current_user.id)
+    try:
+        account = await service.create_account(account_payload, current_user.id)
+    except AccountNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.") from exc
+    except ConfigurationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     return ResponseEnvelope[AccountRead](data=account)
 
 

@@ -43,6 +43,7 @@ class BrokerType(StrEnum):
     IBKR = "ibkr"
     SCHWAB = "schwab"
     GENERIC = "generic"
+    SNAPTRADE = "snaptrade"
 
 
 @dataclass(frozen=True, slots=True)

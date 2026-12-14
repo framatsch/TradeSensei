@@ -100,8 +100,8 @@ class ImportResult(BaseModel):
 
     broker: str = Field(
         ...,
-        description=("Broker adapter identifier used for this import: ibkr, schwab or generic."),
-        examples=["ibkr", "schwab", "generic"],
+        description=("Broker adapter identifier used for this import: ibkr, schwab, snaptrade or generic."),
+        examples=["ibkr", "schwab", "snaptrade", "generic"],
     )
     filename: str = Field(
         ...,

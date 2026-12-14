@@ -160,8 +160,20 @@ Broker adapter contract (`backend/app/services/brokers/`)
   `registry.py`: a `BrokerType` key, the `AccountType` it serves, an `ImportPolicy`,
   and optional capability slots — `file_import`, `account_binding`, `remote_sync`,
   `connection`. A `None` slot means "not supported" and is rejected at the call site.
-- Registered adapters: `IBKR_ADAPTER`, `SCHWAB_ADAPTER` and `GENERIC_ADAPTER`
-  (`registry.py`). The `generic` adapter serves `AccountType.GENERIC` ("Other
+- Registered adapters: `IBKR_ADAPTER`, `SCHWAB_ADAPTER`, `GENERIC_ADAPTER` and
+  `SNAPTRADE_ADAPTER` (`registry.py`). The `snaptrade` adapter reads one SnapTrade
+  sub-account per TradeSensei account with a user-owned Personal key (no
+  `userId`/`userSecret`); signing and paging live in `app/utils/snaptrade_client.py`,
+  parsing in `app/utils/parsers/snaptrade_json.py`, linking in
+  `SnapTradeLinkService`. Credentials and link data are encrypted
+  `AccountProperty` rows (no new columns). `snaptrade_consumer_key` is a
+  **write-only** property (`WRITE_ONLY_PROPERTY_KEYS`): never returned by
+  `GET .../credentials` (reported via `stored_write_only_keys`) and ignored when
+  blank on PATCH. Link/internal keys (`snaptrade_account_id`,
+  `snaptrade_authorization_id`, `snaptrade_institution_name`,
+  `snaptrade_bound_account_id`) are written only by the link endpoint. Setup:
+  `docs/snaptrade-setup.md`.
+  The `generic` adapter serves `AccountType.GENERIC` ("Other
   broker") with file import (`json`, `csv`) only — no sync, connection or account
   binding — and validates the Trade Sensei Execution Format v1 defined in
   `app/schemas/generic_import.py`. Generic splits are insert-only and each

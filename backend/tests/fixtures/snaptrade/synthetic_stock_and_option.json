@@ -1,0 +1,93 @@
+{
+  "format": "snaptrade.transactions",
+  "snaptrade_account_id": "synthetic-acc-1",
+  "transactions": [
+    {
+      "transaction_id": "syn-1",
+      "type": "BUY",
+      "date": "2026-11-02T15:00:00Z",
+      "description": "synthetic",
+      "instrument": {
+        "kind": "stock",
+        "symbol": "MSFT"
+      },
+      "priced_in": {
+        "code": "USD"
+      },
+      "units": "10",
+      "price": "400",
+      "amount": "-4000",
+      "fee": "1.00"
+    },
+    {
+      "transaction_id": "syn-2",
+      "type": "SELL",
+      "date": "2026-11-09T15:00:00Z",
+      "description": "synthetic",
+      "instrument": {
+        "kind": "stock",
+        "symbol": "MSFT"
+      },
+      "priced_in": {
+        "code": "USD"
+      },
+      "units": "-10",
+      "price": "410",
+      "amount": "4100",
+      "fee": "1.00"
+    },
+    {
+      "transaction_id": "syn-3",
+      "type": "SELL_TO_OPEN",
+      "date": "2026-12-01T15:30:00Z",
+      "description": "synthetic",
+      "instrument": {
+        "kind": "option",
+        "symbol": "AAPL  261218P00200000",
+        "option_type": "PUT",
+        "strike_price": "200",
+        "expiration_date": "2026-12-18",
+        "multiplier": "100",
+        "underlying": "AAPL"
+      },
+      "priced_in": {
+        "code": "USD"
+      },
+      "units": "-1",
+      "price": "2.50",
+      "amount": "250",
+      "fee": "0.65"
+    },
+    {
+      "transaction_id": "syn-4",
+      "type": "OPTIONEXPIRATION",
+      "date": "2026-12-18",
+      "description": "synthetic",
+      "instrument": {
+        "kind": "option",
+        "symbol": "AAPL  261218P00200000",
+        "option_type": "PUT",
+        "strike_price": "200",
+        "expiration_date": "2026-12-18",
+        "multiplier": "100",
+        "underlying": "AAPL"
+      },
+      "priced_in": {
+        "code": "USD"
+      },
+      "units": "1",
+      "price": "0",
+      "amount": "0",
+      "fee": "0"
+    },
+    {
+      "transaction_id": "syn-5",
+      "type": "DIVIDEND",
+      "date": "2026-11-15",
+      "amount": "3.20",
+      "priced_in": {
+        "code": "USD"
+      }
+    }
+  ]
+}

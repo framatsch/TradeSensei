@@ -48,6 +48,7 @@ const ACCOUNT_TYPE_OPTIONS: { value: AccountType; label: string }[] = [
 
 const CREDENTIAL_FIELDS: Record<Exclude<AccountType, "manual">, { key: string; label: string }[] | null> = {
   generic: null,
+  snaptrade: null,
   schwab: [
     { key: "SCHWAB_APP_KEY", label: "App Key" },
     { key: "SCHWAB_APP_SECRET", label: "App Secret" },

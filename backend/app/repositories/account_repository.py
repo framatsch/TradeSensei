@@ -21,15 +21,17 @@ logic lives here.
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.models.account import Account
+from app.models.account import Account, AccountType
 from app.models.account_property import AccountProperty
+from app.models.broker_raw_transaction import BrokerRawTransaction
 from app.models.portfolio import Portfolio
+from app.models.trade import Trade
 from app.schemas.account import (
     AccountCreate,
     AccountMetrics,
@@ -233,8 +235,10 @@ class AccountRepository:
             account_id: UUID of the account to update.
             settings: Validated :class:`AccountSettings` to persist.
         """
-        settings_dict: dict[str, Any] = settings.model_dump()
-        stmt = sa_update(Account).where(Account.id == account_id, Account.user_id == user_id).values(settings=settings_dict)
+        updates: dict[str, Any] = settings.model_dump(mode="json", exclude_unset=True)
+        existing = await self._session.scalar(select(Account.settings).where(Account.id == account_id, Account.user_id == user_id))
+        merged: dict[str, Any] = {**(existing or {}), **updates}
+        stmt = sa_update(Account).where(Account.id == account_id, Account.user_id == user_id).values(settings=merged)
         await self._session.execute(stmt)
         await self._session.flush()
 
@@ -360,6 +364,39 @@ class AccountRepository:
         )
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_by_user_and_type(
+        self,
+        user_id: uuid.UUID,
+        account_type: AccountType,
+        *,
+        for_update: bool = False,
+    ) -> list[Account]:
+        """Return the user's accounts of one type across all portfolios.
+
+        Ordered active-first, then oldest first. Properties and portfolio are
+        eagerly loaded. With ``for_update`` the account rows are locked until
+        transaction end (including deactivated accounts).
+        """
+        stmt = (
+            select(Account)
+            .options(selectinload(Account.properties), selectinload(Account.portfolio))
+            .where(Account.user_id == user_id, Account.type == account_type)
+            .order_by(Account.is_active.desc(), Account.created_at.asc(), Account.id.asc())
+            .execution_options(populate_existing=True)
+        )
+        if for_update:
+            stmt = stmt.with_for_update(of=Account)
+        result = await self._session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def has_trades_or_raw_transactions(self, account_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        """Return whether the account already holds trades or raw broker transactions."""
+        trade_exists = await self._session.scalar(select(exists().where(Trade.account_id == account_id, Trade.user_id == user_id)))
+        if trade_exists:
+            return True
+        raw_exists = await self._session.scalar(select(exists().where(BrokerRawTransaction.account_id == account_id, BrokerRawTransaction.user_id == user_id)))
+        return bool(raw_exists)
 
     async def delete(self, account: Account) -> None:
         """Delete an account from the database.

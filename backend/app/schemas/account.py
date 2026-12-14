@@ -24,8 +24,10 @@ from app.core.constants import (
     ACCOUNT_NAME_MIN_LENGTH,
     ACCOUNT_NUMBER_MAX_LENGTH,
     GENERIC_ID_STRATEGY_KEY,
+    SNAPTRADE_LINK_PROPERTY_KEYS,
 )
 from app.models.account import AccountType
+from app.schemas.snaptrade import SnapTradeLinkInfo
 
 # ── Import/sync settings per account ─────────────────────────────────────────
 
@@ -65,6 +67,12 @@ class AccountSettings(BaseModel):
         default=None,
         description=("Explicit Flex import start date in YYYYMMDD format. Only used when flex_from_date_preset is 'custom'."),
         examples=["20250101", None],
+    )
+
+    snaptrade_last_sync_at: AwareDatetime | None = Field(
+        default=None,
+        description="UTC timestamp of the last successful SnapTrade fetch. Maintained by the server.",
+        examples=["2026-12-14T10:00:00Z", None],
     )
 
     @field_validator("flex_custom_from_date")
@@ -107,8 +115,12 @@ class AccountCreate(BaseModel):
     )
     type: AccountType = Field(
         default=AccountType.MANUAL,
-        description=("Account/broker type. Use 'schwab' for Charles Schwab, 'ibkr' for Interactive Brokers, or 'manual' for a manual account."),
-        examples=["manual", "schwab", "ibkr"],
+        description=(
+            "Account/broker type. Use 'schwab' for Charles Schwab, 'ibkr' for Interactive Brokers, "
+            "'snaptrade' for SnapTrade-connected brokerages, 'generic' for file-only imports, "
+            "or 'manual' for a manual account."
+        ),
+        examples=["manual", "schwab", "ibkr", "snaptrade"],
     )
     properties: dict[str, str] | None = Field(
         default=None,
@@ -131,11 +143,28 @@ class AccountCreate(BaseModel):
         description="UUID of the portfolio this account belongs to.",
     )
 
+    copy_credentials_from_account_id: uuid.UUID | None = Field(
+        default=None,
+        description=(
+            "SnapTrade only: copy the Client ID and Consumer Key from another owned SnapTrade account. "
+            "Mutually exclusive with 'properties'. Link data is never copied."
+        ),
+    )
+
     @model_validator(mode="after")
     def _validate_properties(self) -> "AccountCreate":
         """Reject credentials for generic accounts and system-owned properties."""
         if self.properties and (self.type == AccountType.GENERIC or GENERIC_ID_STRATEGY_KEY in self.properties):
             raise ValueError("Credentials or system-owned properties are not allowed")
+        if self.properties and SNAPTRADE_LINK_PROPERTY_KEYS & self.properties.keys():
+            raise ValueError("SnapTrade link properties can only be set via the link endpoint")
+        if self.type == AccountType.SNAPTRADE and self.account_number is not None:
+            raise ValueError("SnapTrade accounts take their account number from the linked sub-account")
+        if self.copy_credentials_from_account_id is not None:
+            if self.type != AccountType.SNAPTRADE:
+                raise ValueError("copy_credentials_from_account_id is only allowed for snaptrade accounts")
+            if self.properties:
+                raise ValueError("copy_credentials_from_account_id and properties are mutually exclusive")
         return self
 
 
@@ -199,6 +228,8 @@ class AccountUpdate(BaseModel):
         """Reject system property injection and explicit generic credentials."""
         if self.properties and (self.type == AccountType.GENERIC or GENERIC_ID_STRATEGY_KEY in self.properties):
             raise ValueError("Credentials or system-owned properties are not allowed")
+        if self.properties and SNAPTRADE_LINK_PROPERTY_KEYS & self.properties.keys():
+            raise ValueError("SnapTrade link properties can only be set via the link endpoint")
         return self
 
 
@@ -254,8 +285,8 @@ class AccountRead(BaseModel):
     )
     type: AccountType = Field(
         ...,
-        description="Account/broker type.",
-        examples=["manual", "schwab", "ibkr"],
+        description="Account/broker type (manual, schwab, ibkr, generic, snaptrade).",
+        examples=["manual", "schwab", "ibkr", "snaptrade"],
     )
     currency: str = Field(
         ...,
@@ -288,8 +319,14 @@ class AccountRead(BaseModel):
     )
     has_api_keys: bool = Field(
         default=False,
-        description=("True if the account has at least one stored broker credential. Computed by the service layer."),
+        description=(
+            "True if the account has stored broker credentials (for snaptrade: both credentials plus a linked sub-account). Computed by the service layer."
+        ),
         examples=[True, False],
+    )
+    snaptrade_link: SnapTradeLinkInfo | None = Field(
+        default=None,
+        description="Non-secret SnapTrade link metadata; null for other account types or when unlinked.",
     )
 
 
@@ -307,6 +344,11 @@ class AccountCredentialsRead(BaseModel):
             {"ibkr_flex_token": "abc123", "ibkr_flex_query_id": "98765"},
             {"schwab_app_key": "key-123", "schwab_app_secret": "secret-456"},
         ],
+    )
+    stored_write_only_keys: list[str] = Field(
+        default_factory=list,
+        description="Write-only property keys that are stored but never returned (e.g. snaptrade_consumer_key).",
+        examples=[["snaptrade_consumer_key"], []],
     )
 
 

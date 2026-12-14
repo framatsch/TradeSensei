@@ -26,13 +26,15 @@ from app.services import import_service
 
 pytestmark = pytest.mark.unit
 
-_FORBIDDEN = re.compile(r"\b(?:BrokerType|AccountType)\.(?:IBKR|SCHWAB)\b")
+_FORBIDDEN = re.compile(r"\b(?:BrokerType|AccountType)\.(?:IBKR|SCHWAB|SNAPTRADE)\b")
 _FORBIDDEN_IMPORTS = (
     "app.utils.parsers.ibkr_xml",
     "app.utils.parsers.schwab_json",
     "app.utils.parsers.factory",
     "app.services.brokers.ibkr",
     "app.services.brokers.schwab",
+    "app.services.brokers.snaptrade",
+    "app.utils.parsers.snaptrade_json",
 )
 
 

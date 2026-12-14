@@ -82,6 +82,14 @@ class AccountNotFoundError(Exception):
     """Raised when an account cannot be found for the requesting user."""
 
 
+class AccountLinkConflictError(Exception):
+    """Raised when linking a broker sub-account would violate the 1:1 link rule."""
+
+
+class SnapTradeSubAccountNotFoundError(AccountNotFoundError):
+    """Raised when a SnapTrade sub-account does not exist for the given credentials."""
+
+
 class InvalidTokenError(Exception):
     """Raised when a JWT cannot be decoded or has an invalid sub claim."""
 
@@ -136,6 +144,20 @@ class ImportAccountMismatchError(ValueError):
 
 class ConfigurationError(Exception):
     """Raised when a required configuration value is missing or invalid."""
+
+
+class BrokerReauthorizationRequiredError(ConfigurationError):
+    """Raised when a broker connection must be re-authorized by the user.
+
+    Attributes:
+        code: Stable machine-readable code (e.g. ``SNAPTRADE_AUTHORIZATION_EXPIRED``).
+        authorization_id: Broker-side connection identifier to reconnect, if known.
+    """
+
+    def __init__(self, message: str, *, code: str, authorization_id: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.authorization_id = authorization_id
 
 
 class UpstreamServiceUnavailableError(ConfigurationError):

@@ -126,10 +126,10 @@ class BrokerConnectionTestRequest(BaseModel):
         account_id: Optional existing account UUID for edit-mode validation.
     """
 
-    type: Literal["schwab", "ibkr"] = Field(
+    type: Literal["schwab", "ibkr", "snaptrade"] = Field(
         ...,
-        description="Broker type to validate. Only 'schwab' and 'ibkr' support connection tests.",
-        examples=["ibkr", "schwab"],
+        description="Broker type to validate. Only 'schwab', 'ibkr' and 'snaptrade' support connection tests.",
+        examples=["ibkr", "schwab", "snaptrade"],
     )
     properties: dict[str, str] | None = Field(
         default=None,
