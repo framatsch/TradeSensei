@@ -934,3 +934,416 @@ class TestSchwabStatusAndDisconnect:
 
         assert mock_delete.await_count == 9  # 3 tuples (2 keys each) + verifier, state, state_account
         mock_audit.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# Tests: Schwab remote token source (token service)
+# ---------------------------------------------------------------------------
+
+import json  # noqa: E402
+from collections.abc import Callable, Iterator  # noqa: E402
+
+import httpx  # noqa: E402
+
+from app.core.exceptions import BrokerReauthorizationRequiredError, SchwabTokenSourceRemoteError  # noqa: E402
+from app.repositories.account_repository import AccountRepository  # noqa: E402
+from app.services.brokers.schwab import token_service  # noqa: E402
+
+_TS_URL = "https://tokens.example.com"
+_TS_KEY = "fake-service-key"
+
+
+def _ts_iso(seconds: float) -> str:
+    return (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat().replace("+00:00", "Z")
+
+
+def _ts_token(access: str = "ts-token-1", seconds: float = 1800) -> dict[str, str]:
+    return {
+        "access_token": access,
+        "token_type": "Bearer",
+        "expires_at": _ts_iso(seconds),
+        "refresh_token_expires_at": _ts_iso(3 * 86400 + 5 * 3600),
+        "app_key": "fake-app-key",
+    }
+
+
+def _ts_problem(status: int, code: str, headers: dict[str, str] | None = None) -> httpx.Response:
+    return httpx.Response(status, json={"code": code, "title": code}, headers=headers)
+
+
+def _schwab_401() -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://api.schwabapi.test/accounts")
+    return httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+
+
+def _remote_account(extra: list[AccountProperty] | None = None, source: str = "remote") -> Account:
+    props = [
+        _make_account_property("schwab_token_source", f"encrypted-{source}"),
+        _make_account_property("schwab_token_service_url", f"encrypted-{_TS_URL}"),
+        _make_account_property("schwab_token_service_api_key", f"encrypted-{_TS_KEY}"),
+        *(extra or []),
+    ]
+    return _make_account(AccountType.SCHWAB, properties=props)
+
+
+class _TokenService:
+    """MockTransport handler that records requests and answers from a queue or a function."""
+
+    def __init__(self, responses: list[httpx.Response] | Callable[[httpx.Request], httpx.Response]) -> None:
+        self.responses = responses
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if callable(self.responses):
+            return self.responses(request)
+        return self.responses.pop(0)
+
+
+@pytest.fixture
+def token_svc(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[list[httpx.Response] | Callable[[httpx.Request], httpx.Response]], _TokenService]]:
+    token_service.clear_token_cache()
+    monkeypatch.setattr("app.services.brokers.credentials.decrypt_token", lambda x: x.replace("encrypted-", ""))
+
+    def install(responses: list[httpx.Response] | Callable[[httpx.Request], httpx.Response]) -> _TokenService:
+        handler = _TokenService(responses)
+        monkeypatch.setattr(token_service, "TOKEN_SERVICE_TRANSPORT", httpx.MockTransport(handler))
+        return handler
+
+    yield install
+    token_service.clear_token_cache()
+
+
+def _new_session() -> AsyncMock:
+    session = AsyncMock()
+    session.add = MagicMock()
+    return session
+
+
+def _numbers_patch(side_effect: object) -> object:
+    return patch("app.services.brokers.schwab.adapter.SchwabClient.get_account_numbers", new=AsyncMock(side_effect=side_effect))
+
+
+_ACCOUNTS = [{"accountNumber": "123", "hashValue": "hash-1"}]
+
+
+class TestSchwabRemoteTokenSourceSync:
+    """Remote token source on the sync path."""
+
+    @pytest.mark.unit
+    async def test_remote_sync_without_app_credentials_and_nothing_persisted(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        account = _remote_account()
+        mock_session = _new_session()
+        mock_session.begin_nested = MagicMock()
+        with (
+            _numbers_patch([_ACCOUNTS]) as numbers,
+            patch("app.services.brokers.schwab.adapter.SchwabClient.get_transactions", new=AsyncMock(return_value=[])) as transactions,
+            patch.object(AccountRepository, "upsert_property_unscoped", new=AsyncMock()) as upsert,
+            patch.object(AccountRepository, "delete_property_unscoped", new=AsyncMock()) as delete,
+        ):
+            await SchwabRemoteSync().fetch(account, SyncWindow(days=30), mock_session)
+
+        assert len(service.requests) == 1
+        assert service.requests[0].headers["Authorization"] == f"Bearer {_TS_KEY}"
+        assert numbers.await_args.kwargs["access_token"] == "ts-token-1"
+        assert transactions.await_args.kwargs["access_token"] == "ts-token-1"
+        upsert.assert_not_awaited()
+        delete.assert_not_awaited()
+        mock_session.begin_nested.assert_not_called()
+
+    @pytest.mark.unit
+    async def test_local_sync_makes_no_token_service_call(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("token service must not be called"))
+        account = _make_account(
+            AccountType.SCHWAB,
+            properties=[_make_account_property("SCHWAB_APP_KEY", "encrypted-key"), _make_account_property("SCHWAB_APP_SECRET", "encrypted-secret")],
+        )
+        with (
+            patch.object(SchwabOAuth, "get_valid_access_token", new=AsyncMock(return_value="local-token")),
+            _numbers_patch([_ACCOUNTS]),
+            patch("app.services.brokers.schwab.adapter.SchwabClient.get_transactions", new=AsyncMock(return_value=[])),
+        ):
+            await SchwabRemoteSync().fetch(account, SyncWindow(days=30), _new_session())
+        assert service.requests == []
+
+    @pytest.mark.unit
+    async def test_401_triggers_forced_refresh_with_rejected_expires_at_and_retry(self, token_svc: Any) -> None:
+        first = _ts_token("old-token")
+        service = token_svc([httpx.Response(200, json=first), httpx.Response(200, json=_ts_token("new-token"))])
+        with (
+            _numbers_patch([_schwab_401(), _ACCOUNTS]) as numbers,
+            patch("app.services.brokers.schwab.adapter.SchwabClient.get_transactions", new=AsyncMock(return_value=[])) as transactions,
+        ):
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+
+        assert [r.method for r in service.requests] == ["GET", "POST"]
+        assert service.requests[1].url.path.endswith("/access-token/refresh")
+        assert json.loads(service.requests[1].content) == {"rejected_expires_at": first["expires_at"]}
+        assert [c.kwargs["access_token"] for c in numbers.await_args_list] == ["old-token", "new-token"]
+        assert transactions.await_args.kwargs["access_token"] == "new-token"
+
+    @pytest.mark.unit
+    async def test_second_401_fails_without_another_forced_refresh(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token("old")), httpx.Response(200, json=_ts_token("new"))])
+        with _numbers_patch([_schwab_401(), _schwab_401()]), pytest.raises(ConfigurationError, match="again after a forced refresh"):
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+        assert [r.method for r in service.requests] == ["GET", "POST"]
+
+    @pytest.mark.unit
+    async def test_forced_refresh_happens_once_per_sync_across_reads(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token("t1")), httpx.Response(200, json=_ts_token("t2"))])
+        with (
+            _numbers_patch([_ACCOUNTS]),
+            patch("app.services.brokers.schwab.adapter.SchwabClient.get_transactions", new=AsyncMock(side_effect=[_schwab_401(), _schwab_401()])),
+            pytest.raises(ConfigurationError),
+        ):
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+        assert [r.method for r in service.requests] == ["GET", "POST"]
+
+    @pytest.mark.unit
+    async def test_forced_refresh_rate_limited_is_503_without_retrying_schwab(self, token_svc: Any) -> None:
+        token_svc([httpx.Response(200, json=_ts_token()), _ts_problem(429, "REFRESH_RATE_LIMITED", {"Retry-After": "10"})])
+        with _numbers_patch([_schwab_401(), _ACCOUNTS]) as numbers, pytest.raises(UpstreamServiceUnavailableError):
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+        assert numbers.await_count == 1
+
+    @pytest.mark.unit
+    async def test_non_401_error_does_not_trigger_refresh(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        request = httpx.Request("GET", "https://api.schwabapi.test/accounts")
+        err = httpx.HTTPStatusError("500", request=request, response=httpx.Response(500, request=request))
+        with _numbers_patch([err]), pytest.raises(httpx.HTTPStatusError):
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+        assert len(service.requests) == 1
+
+    @pytest.mark.unit
+    async def test_reauth_required_is_409_code_then_next_attempt_succeeds(self, token_svc: Any) -> None:
+        token_svc([_ts_problem(503, "REAUTH_REQUIRED"), httpx.Response(200, json=_ts_token())])
+        account = _remote_account()
+        with pytest.raises(BrokerReauthorizationRequiredError) as exc_info:
+            await SchwabRemoteSync().fetch(account, SyncWindow(days=30), _new_session())
+        assert exc_info.value.code == "SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED"
+        assert "token service" in str(exc_info.value).lower()
+        assert "Connect" not in str(exc_info.value)
+        with _numbers_patch([_ACCOUNTS]), patch("app.services.brokers.schwab.adapter.SchwabClient.get_transactions", new=AsyncMock(return_value=[])):
+            payload = await SchwabRemoteSync().fetch(account, SyncWindow(days=30), _new_session())
+        assert payload.filename == "schwab_transactions_sync.json"
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("response", "fragment"),
+        [
+            (_ts_problem(401, "INVALID_SERVICE_KEY"), "rejected"),
+            (_ts_problem(403, "SERVICE_KEY_DISABLED"), "disabled"),
+            (_ts_problem(403, "APP_NOT_ALLOWED"), "'default'"),
+        ],
+    )
+    async def test_rejected_key_codes_are_configuration_errors(self, token_svc: Any, response: httpx.Response, fragment: str) -> None:
+        service = token_svc([response])
+        with pytest.raises(ConfigurationError, match=fragment) as exc_info:
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+        assert type(exc_info.value) is ConfigurationError
+        assert len(service.requests) == 1
+
+    @pytest.mark.unit
+    async def test_transient_failure_without_cached_token_is_503(self, token_svc: Any) -> None:
+        token_svc([_ts_problem(503, "UPSTREAM_UNAVAILABLE")])
+        with pytest.raises(UpstreamServiceUnavailableError, match="token service"):
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+
+    @pytest.mark.unit
+    async def test_transient_failure_with_cached_token_still_syncs(self, token_svc: Any) -> None:
+        token_svc([httpx.Response(200, json=_ts_token("cached", seconds=60)), _ts_problem(503, "UPSTREAM_UNAVAILABLE")])
+        account = _remote_account()
+        for _ in range(2):
+            with (
+                _numbers_patch([_ACCOUNTS]) as numbers,
+                patch("app.services.brokers.schwab.adapter.SchwabClient.get_transactions", new=AsyncMock(return_value=[])),
+            ):
+                await SchwabRemoteSync().fetch(account, SyncWindow(days=30), _new_session())
+            assert numbers.await_args.kwargs["access_token"] == "cached"
+
+    @pytest.mark.unit
+    async def test_switching_back_to_local_uses_stored_tokens(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("token service must not be called"))
+        future = (datetime.now(UTC) + timedelta(minutes=10)).isoformat()
+        account = _remote_account(
+            [
+                _make_account_property("SCHWAB_ACCESS_TOKEN", "encrypted-stored-token"),
+                _make_account_property("SCHWAB_REFRESH_TOKEN", "encrypted-stored-refresh"),
+                _make_account_property("SCHWAB_TOKEN_EXPIRES_AT", f"encrypted-{future}"),
+            ],
+            source="local",
+        )
+        token = await BrokerService(AsyncMock())._schwab_oauth.get_valid_access_token(account)
+        assert token == "stored-token"
+        assert service.requests == []
+
+    @pytest.mark.unit
+    async def test_remote_get_valid_access_token_ignores_stored_tokens(self, token_svc: Any) -> None:
+        token_svc([httpx.Response(200, json=_ts_token("service-token"))])
+        account = _remote_account([_make_account_property("SCHWAB_ACCESS_TOKEN", "encrypted-stale")])
+        assert await BrokerService(AsyncMock())._schwab_oauth.get_valid_access_token(account) == "service-token"
+
+
+class TestSchwabRemoteTokenSourceConnectionTest:
+    """Remote token source on the connection test path."""
+
+    @pytest.mark.unit
+    async def test_uses_stored_properties_and_needs_no_app_credentials(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        with _numbers_patch([_ACCOUNTS]) as numbers:
+            await SchwabConnection().test({}, _remote_account(), AsyncMock())
+        assert numbers.await_args.kwargs["access_token"] == "ts-token-1"
+        assert len(service.requests) == 1
+
+    @pytest.mark.unit
+    async def test_uses_supplied_values_without_account(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        provided = {"schwab_token_source": "remote", "schwab_token_service_url": _TS_URL, "schwab_token_service_api_key": "typed-key"}
+        with _numbers_patch([_ACCOUNTS]):
+            await SchwabConnection().test(provided, None, AsyncMock())
+        assert service.requests[0].headers["Authorization"] == "Bearer typed-key"
+
+    @pytest.mark.unit
+    async def test_supplied_url_violating_the_rule_sends_no_request(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("no request expected"))
+        provided = {"schwab_token_source": "remote", "schwab_token_service_url": "http://tokens.example.com", "schwab_token_service_api_key": "k"}
+        with pytest.raises(ConfigurationError, match="https"):
+            await SchwabConnection().test(provided, None, AsyncMock())
+        assert service.requests == []
+
+    @pytest.mark.unit
+    async def test_missing_key_is_configuration_error(self, token_svc: Any) -> None:
+        token_svc([])
+        provided = {"schwab_token_source": "remote", "schwab_token_service_url": _TS_URL}
+        with pytest.raises(ConfigurationError, match="schwab_token_service_api_key"):
+            await SchwabConnection().test(provided, None, AsyncMock())
+
+    @pytest.mark.unit
+    async def test_401_forced_refresh_then_success(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token("a")), httpx.Response(200, json=_ts_token("b"))])
+        with _numbers_patch([_schwab_401(), _ACCOUNTS]) as numbers:
+            await SchwabConnection().test({}, _remote_account(), AsyncMock())
+        assert numbers.await_count == 2
+        assert [r.method for r in service.requests] == ["GET", "POST"]
+
+    @pytest.mark.unit
+    async def test_other_failure_is_wrapped(self, token_svc: Any) -> None:
+        token_svc([httpx.Response(200, json=_ts_token())])
+        with _numbers_patch([RuntimeError("boom")]), pytest.raises(ConfigurationError, match="connection test failed"):
+            await SchwabConnection().test({}, _remote_account(), AsyncMock())
+
+    @pytest.mark.unit
+    async def test_reauth_required_passes_through_unchanged(self, token_svc: Any) -> None:
+        token_svc([_ts_problem(503, "REAUTH_REQUIRED")])
+        with pytest.raises(BrokerReauthorizationRequiredError):
+            await SchwabConnection().test({}, _remote_account(), AsyncMock())
+
+    @pytest.mark.unit
+    async def test_local_test_makes_no_token_service_call(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("token service must not be called"))
+        account = _make_account(
+            AccountType.SCHWAB,
+            properties=[_make_account_property("SCHWAB_ACCESS_TOKEN", "encrypted-a"), _make_account_property("SCHWAB_REFRESH_TOKEN", "encrypted-r")],
+        )
+        with _numbers_patch([[]]), patch.object(SchwabOAuth, "get_valid_access_token", new=AsyncMock(return_value="local")):
+            await SchwabConnection().test({"schwab_token_source": "local"}, account, AsyncMock())
+        assert service.requests == []
+
+
+class TestSchwabRemoteTokenSourceGuards:
+    """Local OAuth actions are refused for remote accounts before anything is written."""
+
+    @pytest.mark.unit
+    async def test_actions_refused_without_writes(self, token_svc: Any) -> None:
+        token_svc([])
+        svc = BrokerService(AsyncMock())
+        account = _remote_account()
+        svc._schwab_oauth._account_repo = AsyncMock()
+        svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = account
+        with (
+            patch.object(svc._schwab_oauth, "_upsert_account_property_encrypted", new=AsyncMock()) as upsert,
+            patch.object(svc._schwab_oauth, "_delete_account_property", new=AsyncMock()) as delete,
+            patch("app.services.brokers.schwab.oauth.settings") as mock_settings,
+        ):
+            mock_settings.schwab_oauth_mode = "paste"
+            mock_settings.schwab_redirect_uri = "https://127.0.0.1"
+            with pytest.raises(SchwabTokenSourceRemoteError) as start_exc:
+                await svc.start_schwab_authorization(account.id, account.user_id)
+            with pytest.raises(SchwabTokenSourceRemoteError):
+                await svc.complete_schwab_connection(account.id, account.user_id, "https://127.0.0.1/?code=c&state=s")
+            with pytest.raises(SchwabTokenSourceRemoteError):
+                await svc.disconnect_schwab(account.id, account.user_id)
+            mock_settings.schwab_oauth_mode = "callback"
+            with (
+                patch.object(svc._schwab_oauth, "_resolve_account_by_oauth_state", new=AsyncMock(return_value=account)),
+                pytest.raises(SchwabTokenSourceRemoteError),
+            ):
+                await svc.complete_schwab_callback(code="c", state="s")
+        assert start_exc.value.code == "SCHWAB_TOKEN_SOURCE_REMOTE"
+        upsert.assert_not_awaited()
+        delete.assert_not_awaited()
+
+
+class TestSchwabRemoteTokenSourceStatus:
+    """Status for local and remote accounts."""
+
+    async def _status(self, account: Account) -> Any:
+        svc = BrokerService(AsyncMock())
+        svc._schwab_oauth._account_repo = AsyncMock()
+        svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = account
+        return await svc.get_schwab_status(account.id, account.user_id)
+
+    @pytest.mark.unit
+    async def test_local_status_calls_no_token_service(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("token service must not be called"))
+        with patch("app.services.brokers.credentials.decrypt_token", side_effect=lambda x: x.replace("encrypted-", "")):
+            status = await self._status(_make_account(AccountType.SCHWAB, properties=[_make_account_property("SCHWAB_ACCESS_TOKEN", "encrypted-a")]))
+        assert (status.token_source, status.token_service_state, status.days_remaining, status.refresh_token_expires_at) == ("local", None, None, None)
+        assert status.connected is False
+        assert service.requests == []
+
+    @pytest.mark.unit
+    async def test_remote_connected_reports_whole_days_rounded_down(self, token_svc: Any) -> None:
+        body = {"state": "connected", "expires_at": _ts_iso(900), "refresh_token_expires_at": _ts_iso(3 * 86400 + 5 * 3600), "last_refresh_at": None}
+        service = token_svc([httpx.Response(200, json=body)])
+        status = await self._status(_remote_account())
+        assert (status.connected, status.token_source, status.token_service_state, status.days_remaining) == (True, "remote", "connected", 3)
+        assert status.refresh_token_expires_at is not None
+        assert len(service.requests) == 1
+        assert service.requests[0].url.path == "/v1/schwab/apps/default/status"
+        assert _TS_KEY not in status.model_dump_json() and _TS_URL not in status.model_dump_json()
+
+    @pytest.mark.unit
+    async def test_remote_reauth_required(self, token_svc: Any) -> None:
+        token_svc([httpx.Response(200, json={"state": "reauth_required", "refresh_token_expires_at": _ts_iso(-100)})])
+        status = await self._status(_remote_account())
+        assert (status.connected, status.token_service_state, status.days_remaining) == (False, "reauth_required", 0)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [
+            (_ts_problem(401, "INVALID_SERVICE_KEY"), "rejected"),
+            (_ts_problem(403, "SERVICE_KEY_DISABLED"), "rejected"),
+            (_ts_problem(403, "APP_NOT_ALLOWED"), "rejected"),
+            (_ts_problem(503, "UPSTREAM_UNAVAILABLE"), "unreachable"),
+            (httpx.Response(200, json={"state": "something-new"}), "unreachable"),
+            (httpx.Response(200, json={"state": "not_configured"}), "not_configured"),
+        ],
+    )
+    async def test_remote_failure_states(self, token_svc: Any, response: httpx.Response, expected: str) -> None:
+        token_svc([response])
+        status = await self._status(_remote_account())
+        assert (status.connected, status.token_service_state) == (False, expected)
+        assert status.days_remaining is None
+
+    @pytest.mark.unit
+    async def test_remote_timeout_is_unreachable(self, token_svc: Any) -> None:
+        def timeout(_r: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("slow")
+
+        token_svc(timeout)
+        assert (await self._status(_remote_account())).token_service_state == "unreachable"

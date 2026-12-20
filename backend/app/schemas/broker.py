@@ -45,6 +45,30 @@ class BrokerStatusResponse(BaseModel):
         description="The configured Schwab OAuth mode ('paste' or 'callback').",
         examples=["paste", "callback", None],
     )
+    token_source: Literal["local", "remote"] | None = Field(
+        default=None,
+        description="Schwab token source of the account: 'local' (own OAuth login) or 'remote' (external token service). Null for non-Schwab status.",
+        examples=["local", "remote", None],
+    )
+    token_service_state: Literal["connected", "reauth_required", "not_configured", "rejected", "unreachable"] | None = Field(
+        default=None,
+        description=(
+            "State of the app at the token service (remote mode only): 'rejected' means the API key or app was refused, "
+            "'unreachable' means the service did not answer usefully. Null in local mode."
+        ),
+        examples=["connected", "reauth_required", None],
+    )
+    refresh_token_expires_at: datetime | None = Field(
+        default=None,
+        description="UTC expiry of the Schwab refresh token at the token service (remote mode). Null in local mode or when unknown.",
+        examples=["2026-12-27T09:00:00Z", None],
+    )
+    days_remaining: int | None = Field(
+        default=None,
+        ge=0,
+        description="Whole days until the refresh token expires, rounded down, never negative (remote mode). Null in local mode or when unknown.",
+        examples=[3, None],
+    )
 
 
 class SchwabAuthorizeResponse(BaseModel):

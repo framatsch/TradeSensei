@@ -24,7 +24,9 @@ before these operations moved here.
 import logging
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import Literal, TypeVar
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -38,13 +40,29 @@ from app.core.constants import (
     SCHWAB_OAUTH_STATE_ACCOUNT,
     SCHWAB_REFRESH_TOKEN,
     SCHWAB_TOKEN_EXPIRES_AT,
+    SCHWAB_TOKEN_SERVICE_API_KEY_KEY,
+    SCHWAB_TOKEN_SERVICE_URL_KEY,
+    SCHWAB_TOKEN_SOURCE_KEY,
+    SCHWAB_TOKEN_SOURCE_LOCAL,
+    SCHWAB_TOKEN_SOURCE_REMOTE_VALUE,
+    SCHWAB_TOKEN_SOURCE_VALUES,
 )
-from app.core.exceptions import AccountNotFoundError, ConfigurationError
+from app.core.exceptions import AccountNotFoundError, ConfigurationError, SchwabTokenSourceRemoteError
 from app.models.account import Account
 from app.repositories.account_repository import AccountRepository
 from app.schemas.broker import BrokerStatusResponse
 from app.services.audit_service import AuditEventService, generate_request_id
 from app.services.brokers.credentials import get_property, resolve_optional_property, resolve_property
+from app.services.brokers.schwab.token_service import (
+    AccessToken,
+    AppNotAllowed,
+    InvalidServiceKey,
+    TokenServiceError,
+    force_refresh_access_token,
+    get_access_token,
+    get_service_status,
+    validate_token_service_url,
+)
 from app.utils.encryption import encrypt_token
 from app.utils.oauth import (
     generate_oauth_state,
@@ -62,6 +80,112 @@ SCHWAB_ACCESS_TOKEN_KEYS = ("schwab_access_token", SCHWAB_ACCESS_TOKEN)
 SCHWAB_REFRESH_TOKEN_KEYS = ("schwab_refresh_token", SCHWAB_REFRESH_TOKEN)
 SCHWAB_TOKEN_EXPIRES_AT_KEYS = ("schwab_token_expires_at", SCHWAB_TOKEN_EXPIRES_AT)
 SCHWAB_REFRESH_SKEW_SECONDS = 60
+SECONDS_PER_DAY = 86400
+_HTTP_UNAUTHORIZED = 401
+REMOTE_REJECTED_MESSAGE = "This Schwab account uses a token service. Local OAuth actions are not available; switch the token source to local first."
+
+_T = TypeVar("_T")
+TokenServiceState = Literal["connected", "reauth_required", "not_configured", "rejected", "unreachable"]
+_KNOWN_STATES: frozenset[str] = frozenset({"connected", "reauth_required", "not_configured"})
+
+
+def token_source_of(account: Account | None, provided: dict[str, str] | None = None) -> str:
+    """Return the token source (``local`` or ``remote``) of a Schwab account.
+
+    A value in ``provided`` (a not yet saved request) wins over the stored property;
+    a missing or blank property means ``local``.
+
+    Raises:
+        ConfigurationError: If the value is neither ``local`` nor ``remote``.
+    """
+    raw = ((provided or {}).get(SCHWAB_TOKEN_SOURCE_KEY) or "").strip()
+    if not raw and account is not None:
+        raw = (resolve_optional_property(account, (SCHWAB_TOKEN_SOURCE_KEY,)) or "").strip()
+    value = raw or SCHWAB_TOKEN_SOURCE_LOCAL
+    if value not in SCHWAB_TOKEN_SOURCE_VALUES:
+        raise ConfigurationError(f"{SCHWAB_TOKEN_SOURCE_KEY} must be 'local' or 'remote'.")
+    return value
+
+
+def resolve_token_service_settings(account: Account | None, provided: dict[str, str] | None = None) -> tuple[str, str]:
+    """Return the validated token-service URL and API key (request values first, then stored).
+
+    Raises:
+        ConfigurationError: If a value is missing or the URL violates the URL rule.
+    """
+    values = provided or {}
+    url = resolve_property(values, account, (SCHWAB_TOKEN_SERVICE_URL_KEY,))
+    api_key = resolve_property(values, account, (SCHWAB_TOKEN_SERVICE_API_KEY_KEY,))
+    try:
+        return validate_token_service_url(url), api_key
+    except ValueError as exc:
+        raise ConfigurationError(str(exc)) from exc
+
+
+class SchwabTokenSession:
+    """Supplies the access token for one sync or connection test and handles a Schwab 401.
+
+    For a ``local`` account the token comes from
+    :meth:`SchwabOAuth.get_valid_access_token` and every error propagates unchanged.
+    For a ``remote`` account a 401 from Schwab triggers one forced refresh at the token
+    service (naming the rejected token) and one retry of the read. This happens at most
+    once per session; a second 401 raises :class:`ConfigurationError`.
+
+    Args:
+        oauth: The OAuth helper bound to the database session.
+        account: The Schwab account, or ``None`` for a test of unsaved remote values.
+        provided: Request properties that take precedence over stored ones.
+    """
+
+    def __init__(self, oauth: "SchwabOAuth", account: Account | None, provided: dict[str, str] | None = None) -> None:
+        """Bind the session to an account and optional request properties."""
+        self._oauth = oauth
+        self._account = account
+        self._provided = provided
+        self._remote = token_source_of(account, provided) == SCHWAB_TOKEN_SOURCE_REMOTE_VALUE
+        self._local_token: str | None = None
+        self._remote_token: AccessToken | None = None
+        self._refreshed = False
+
+    @property
+    def is_remote(self) -> bool:
+        """Whether the token comes from the token service."""
+        return self._remote
+
+    async def prepare(self) -> None:
+        """Obtain the access token now, so configuration errors surface before other checks."""
+        if self._remote:
+            if self._remote_token is None:
+                self._remote_token = await self._oauth.get_remote_token(self._account, self._provided)
+        elif self._local_token is None:
+            if self._account is None:
+                raise ConfigurationError("Schwab account must be created before testing OAuth connectivity.")
+            self._local_token = await self._oauth.get_valid_access_token(self._account)
+
+    async def call(self, operation: Callable[[str], Awaitable[_T]]) -> _T:
+        """Run a read with the access token, recovering once from a Schwab 401 in remote mode."""
+        await self.prepare()
+        if not self._remote:
+            assert self._local_token is not None  # noqa: S101  # set by prepare()
+            return await operation(self._local_token)
+        token = self._remote_token
+        if token is None:
+            raise RuntimeError("Remote token missing after prepare().")
+        try:
+            return await operation(token.access_token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response is None or exc.response.status_code != _HTTP_UNAUTHORIZED:
+                raise
+        if self._refreshed:
+            raise ConfigurationError("Schwab rejected the access token again after a forced refresh.")
+        self._refreshed = True
+        self._remote_token = await self._oauth.force_refresh_remote(self._account, token, self._provided)
+        try:
+            return await operation(self._remote_token.access_token)
+        except httpx.HTTPStatusError as exc:
+            if exc.response is not None and exc.response.status_code == _HTTP_UNAUTHORIZED:
+                raise ConfigurationError("Schwab rejected the access token again after a forced refresh.") from None
+            raise
 
 
 class SchwabOAuth:
@@ -83,6 +207,8 @@ class SchwabOAuth:
         Raises:
             ConfigurationError: If the account is not connected or the refresh fails.
         """
+        if token_source_of(account) == SCHWAB_TOKEN_SOURCE_REMOTE_VALUE:
+            return (await self.get_remote_token(account)).access_token
         access_token = resolve_optional_property(account, SCHWAB_ACCESS_TOKEN_KEYS)
         refresh_token = resolve_optional_property(account, SCHWAB_REFRESH_TOKEN_KEYS)
         expires_raw = resolve_optional_property(account, SCHWAB_TOKEN_EXPIRES_AT_KEYS)
@@ -145,11 +271,28 @@ class SchwabOAuth:
             await self._session.flush()
         return next_access_token
 
+    async def get_remote_token(self, account: Account | None, provided: dict[str, str] | None = None) -> AccessToken:
+        """Return the cached or freshly fetched token-service token; touches no stored token property."""
+        url, api_key = resolve_token_service_settings(account, provided)
+        return await get_access_token(url, api_key)
+
+    async def force_refresh_remote(self, account: Account | None, rejected: AccessToken, provided: dict[str, str] | None = None) -> AccessToken:
+        """Ask the token service for a new token after Schwab rejected ``rejected``."""
+        url, api_key = resolve_token_service_settings(account, provided)
+        return await force_refresh_access_token(url, api_key, rejected)
+
+    @staticmethod
+    def _reject_remote(account: Account) -> None:
+        """Refuse a local OAuth action for an account whose token source is remote."""
+        if token_source_of(account) == SCHWAB_TOKEN_SOURCE_REMOTE_VALUE:
+            raise SchwabTokenSourceRemoteError(REMOTE_REJECTED_MESSAGE)
+
     async def start_authorization(self, account_id: uuid.UUID, user_id: uuid.UUID) -> str:
         """Store PKCE/state correlation records and return the authorization URL."""
         account = await self._account_repo.get_by_id_with_properties(account_id, user_id)
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found.")
+        self._reject_remote(account)
 
         validate_schwab_oauth_mode_redirect(settings.schwab_oauth_mode, settings.schwab_redirect_uri)
 
@@ -186,6 +329,7 @@ class SchwabOAuth:
         account = await self._account_repo.get_by_id_with_properties(account_id, user_id)
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found.")
+        self._reject_remote(account)
 
         parsed = urlparse(redirect_url)
         query = parse_qs(parsed.query)
@@ -214,6 +358,7 @@ class SchwabOAuth:
         account = await self._resolve_account_by_oauth_state(state)
         if account is None:
             raise ConfigurationError("OAuth state could not be matched or has expired.")
+        self._reject_remote(account)
 
         expected_state = get_property(account, SCHWAB_OAUTH_STATE)
         if not secrets.compare_digest(state, expected_state):
@@ -229,12 +374,44 @@ class SchwabOAuth:
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found.")
 
+        if token_source_of(account) == SCHWAB_TOKEN_SOURCE_REMOTE_VALUE:
+            return await self._remote_status(account)
+
         has_access = resolve_optional_property(account, SCHWAB_ACCESS_TOKEN_KEYS) is not None
         has_refresh = resolve_optional_property(account, SCHWAB_REFRESH_TOKEN_KEYS) is not None
         return BrokerStatusResponse(
             connected=(has_access and has_refresh),
             last_sync_at=None,
             schwab_oauth_mode=settings.schwab_oauth_mode,
+            token_source="local",
+        )
+
+    async def _remote_status(self, account: Account) -> BrokerStatusResponse:
+        """Build the status of a remote account from one token-service status request."""
+        state: TokenServiceState = "unreachable"
+        refresh_expires_at: datetime | None = None
+        try:
+            url, api_key = resolve_token_service_settings(account)
+            service_status = await get_service_status(url, api_key)
+        except (InvalidServiceKey, AppNotAllowed):
+            state = "rejected"
+        except (TokenServiceError, ConfigurationError):
+            logger.warning("Token service status unavailable for account %s", account.id)
+        else:
+            if service_status.state in _KNOWN_STATES:
+                state = service_status.state  # type: ignore[assignment]  # narrowed by the membership check above
+                refresh_expires_at = service_status.refresh_token_expires_at
+        days_remaining: int | None = None
+        if refresh_expires_at is not None:
+            days_remaining = max(0, int((refresh_expires_at - datetime.now(UTC)).total_seconds() // SECONDS_PER_DAY))
+        return BrokerStatusResponse(
+            connected=state == "connected",
+            last_sync_at=None,
+            schwab_oauth_mode=settings.schwab_oauth_mode,
+            token_source="remote",
+            token_service_state=state,
+            refresh_token_expires_at=refresh_expires_at,
+            days_remaining=days_remaining,
         )
 
     async def disconnect(self, account_id: uuid.UUID, user_id: uuid.UUID) -> None:
@@ -242,6 +419,7 @@ class SchwabOAuth:
         account = await self._account_repo.get_by_id_with_properties(account_id, user_id)
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found.")
+        self._reject_remote(account)
 
         for key in SCHWAB_ACCESS_TOKEN_KEYS:
             await self._delete_account_property(account_id=account.id, key=key)

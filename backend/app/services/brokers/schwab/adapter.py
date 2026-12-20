@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import SCHWAB_TOKEN_SOURCE_REMOTE_VALUE
 from app.core.exceptions import ConfigurationError, ImportAccountMismatchError, ImportParseError
 from app.models.account import Account, AccountType
 from app.services.audit_service import AuditEventService, generate_request_id
@@ -37,6 +38,8 @@ from app.services.brokers.schwab.oauth import (
     SCHWAB_APP_SECRET_KEYS,
     SCHWAB_REFRESH_TOKEN_KEYS,
     SchwabOAuth,
+    SchwabTokenSession,
+    token_source_of,
 )
 from app.utils.parsers.schwab_json import SchwabJSONParser, decode_schwab_wrapped_payload
 from app.utils.schwab_account_resolution import resolve_schwab_account_entry
@@ -156,14 +159,16 @@ class SchwabRemoteSync:
 
     async def fetch(self, account: Account, window: SyncWindow, session: AsyncSession) -> FetchedPayload:
         """Fetch the last ``window.days`` days of transactions for ``account``."""
-        access_token = await SchwabOAuth(session).get_valid_access_token(account)
-        resolve_property({}, account, SCHWAB_APP_KEY_KEYS)
-        resolve_property({}, account, SCHWAB_APP_SECRET_KEYS)
+        tokens = SchwabTokenSession(SchwabOAuth(session), account)
+        await tokens.prepare()
+        if not tokens.is_remote:
+            resolve_property({}, account, SCHWAB_APP_KEY_KEYS)
+            resolve_property({}, account, SCHWAB_APP_SECRET_KEYS)
         require_portfolio_id(account)
 
         client = SchwabClient()
 
-        account_numbers = await client.get_account_numbers(access_token=access_token)
+        account_numbers = await tokens.call(lambda token: client.get_account_numbers(access_token=token))
         try:
             selected, auto_bound_number = resolve_schwab_account_entry(
                 accounts=account_numbers,
@@ -189,11 +194,9 @@ class SchwabRemoteSync:
             raise ConfigurationError("Schwab sync failed: resolved broker account is missing hashValue.")
 
         now = datetime.now(UTC)
-        transactions = await client.get_transactions(
-            access_token=access_token,
-            account_hash=account_hash,
-            from_date=now - timedelta(days=window.days),
-            to_date=now,
+        from_date = now - timedelta(days=window.days)
+        transactions = await tokens.call(
+            lambda token: client.get_transactions(access_token=token, account_hash=account_hash, from_date=from_date, to_date=now),
         )
 
         wrapped_payload = {
@@ -211,7 +214,14 @@ class SchwabConnection:
     """Validates a Schwab OAuth connection with an account-numbers probe."""
 
     async def test(self, provided: dict[str, str], account: Account | None, session: AsyncSession) -> None:
-        """Probe the Trader API with the stored (refreshed if needed) token."""
+        """Probe the Trader API with the stored (refreshed if needed) or token-service token.
+
+        For a remote token source the token-service URL and API key are taken from
+        ``provided`` first and from the account second; nothing is stored.
+        """
+        if token_source_of(account, provided) == SCHWAB_TOKEN_SOURCE_REMOTE_VALUE:
+            await self._test_remote(provided, account, session)
+            return
         del provided
         if account is None:
             raise ConfigurationError("Schwab account must be created before testing OAuth connectivity.")
@@ -225,6 +235,17 @@ class SchwabConnection:
         client = SchwabClient()
         try:
             await client.get_account_numbers(access_token=valid_token)
+        except Exception as exc:
+            raise ConfigurationError(f"Schwab connection test failed: {exc}") from exc
+
+    @staticmethod
+    async def _test_remote(provided: dict[str, str], account: Account | None, session: AsyncSession) -> None:
+        tokens = SchwabTokenSession(SchwabOAuth(session), account, provided)
+        client = SchwabClient()
+        try:
+            await tokens.call(lambda token: client.get_account_numbers(access_token=token))
+        except ConfigurationError:
+            raise
         except Exception as exc:
             raise ConfigurationError(f"Schwab connection test failed: {exc}") from exc
 

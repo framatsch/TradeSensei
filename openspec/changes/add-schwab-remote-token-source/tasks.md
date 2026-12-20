@@ -23,14 +23,14 @@
 
 ## 4. Schwab OAuth and adapter
 
-- [ ] 4.1 Add a helper `token_source_of(account, provided=None)` in `backend/app/services/brokers/schwab/oauth.py` (missing property ⇒ `local`)
-- [ ] 4.2 Branch `SchwabOAuth.get_valid_access_token` on the token source: remote returns the cached or fetched token-service token and touches no stored token property, app key or app secret
-- [ ] 4.3 Raise `SchwabTokenSourceRemoteError` in `start_authorization`, `complete_connection`, `complete_callback` and `disconnect` for remote accounts, before any property is written or deleted
-- [ ] 4.4 In `backend/app/services/brokers/schwab/adapter.py`: skip the app-key, app-secret and stored-token checks in `SchwabRemoteSync.fetch` and `SchwabConnection.test` for remote accounts; let `SchwabConnection.test` resolve the three properties from the request first, then from the account
-- [ ] 4.5 Wrap the `SchwabClient` reads of both paths for remote accounts: on `httpx.HTTPStatusError` with status 401 call `force_refresh` with the rejected token's `expires_at`, retry the read once, and raise `ConfigurationError` on a second 401; at most one forced refresh per sync or test (design.md D6)
-- [ ] 4.6 Map token-service errors to `BrokerReauthorizationRequiredError`, `ConfigurationError` and `UpstreamServiceUnavailableError` as in design.md D7
-- [ ] 4.7 Extend `SchwabOAuth.get_status` and `BrokerStatusResponse` (`backend/app/schemas/broker.py`) with `token_source`, `token_service_state`, `refresh_token_expires_at` and `days_remaining` (design.md D10)
-- [ ] 4.8 Unit tests in `backend/tests/test_broker_service.py`: local unchanged and no token-service call; remote sync without app credentials; nothing written to `account_properties` in remote mode; 401 ⇒ forced refresh with `rejected_expires_at` ⇒ retry success; second 401 ⇒ error; 429 on forced refresh; `REAUTH_REQUIRED` ⇒ 409 code, then success on the next attempt; each rejected-key code ⇒ 400; transient failure with and without a cached token; switch back to local uses stored tokens; status for local, connected, reauth required, rejected and unreachable
+- [x] 4.1 Add a helper `token_source_of(account, provided=None)` in `backend/app/services/brokers/schwab/oauth.py` (missing property ⇒ `local`)
+- [x] 4.2 Branch `SchwabOAuth.get_valid_access_token` on the token source: remote returns the cached or fetched token-service token and touches no stored token property, app key or app secret
+- [x] 4.3 Raise `SchwabTokenSourceRemoteError` in `start_authorization`, `complete_connection`, `complete_callback` and `disconnect` for remote accounts, before any property is written or deleted
+- [x] 4.4 In `backend/app/services/brokers/schwab/adapter.py`: skip the app-key, app-secret and stored-token checks in `SchwabRemoteSync.fetch` and `SchwabConnection.test` for remote accounts; let `SchwabConnection.test` resolve the three properties from the request first, then from the account
+- [x] 4.5 Wrap the `SchwabClient` reads of both paths for remote accounts: on `httpx.HTTPStatusError` with status 401 call `force_refresh` with the rejected token's `expires_at`, retry the read once, and raise `ConfigurationError` on a second 401; at most one forced refresh per sync or test (design.md D6)
+- [x] 4.6 Map token-service errors to `BrokerReauthorizationRequiredError`, `ConfigurationError` and `UpstreamServiceUnavailableError` as in design.md D7
+- [x] 4.7 Extend `SchwabOAuth.get_status` and `BrokerStatusResponse` (`backend/app/schemas/broker.py`) with `token_source`, `token_service_state`, `refresh_token_expires_at` and `days_remaining` (design.md D10)
+- [x] 4.8 Unit tests in `backend/tests/test_broker_service.py`: local unchanged and no token-service call; remote sync without app credentials; nothing written to `account_properties` in remote mode; 401 ⇒ forced refresh with `rejected_expires_at` ⇒ retry success; second 401 ⇒ error; 429 on forced refresh; `REAUTH_REQUIRED` ⇒ 409 code, then success on the next attempt; each rejected-key code ⇒ 400; transient failure with and without a cached token; switch back to local uses stored tokens; status for local, connected, reauth required, rejected and unreachable
 
 ## 5. API routes
 
