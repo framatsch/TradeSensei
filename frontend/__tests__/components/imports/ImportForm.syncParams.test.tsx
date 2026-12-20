@@ -147,6 +147,32 @@ describe("ImportForm sync parameter mapping", () => {
     expect(await screen.findByRole("button", { name: "Start new sync" })).toBeInTheDocument();
   });
 
+  it("shows the token-service re-authorization message without a SnapTrade reconnect action", async () => {
+    mockUseAccounts.mockReturnValue({
+      data: [makeAccount({ id: "schwab-account", name: "Schwab IRA", type: "schwab" })],
+      isLoading: false,
+      isError: false,
+    });
+    mockSyncAccount.mockResolvedValueOnce({
+      data: undefined,
+      error: {
+        detail: {
+          code: "SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED",
+          message: "Re-authorize Schwab at the token service, then sync again.",
+          authorization_id: null,
+        },
+      },
+    } as never);
+
+    renderForm();
+    fireEvent.click(screen.getByRole("button", { name: "Sync Schwab Trades" }));
+
+    const message = await screen.findByTestId("schwab-token-service-reauth");
+    expect(message).toHaveTextContent("Re-authorize Schwab at the token service, then sync again.");
+    expect(screen.queryByTestId("snaptrade-reconnect-brokerage")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Reconnect brokerage/i)).not.toBeInTheDocument();
+  });
+
   it("accepts JSON and CSV for generic accounts without sync controls or credential warnings", () => {
     mockUseAccounts.mockReturnValue({
       data: [makeAccount({ type: "generic", has_api_keys: false })],

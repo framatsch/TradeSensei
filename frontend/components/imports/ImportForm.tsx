@@ -113,6 +113,14 @@ function snaptradeExpiredDetail(error: unknown): { authorization_id: string | nu
   return { authorization_id: typeof d.authorization_id === "string" ? d.authorization_id : null };
 }
 
+/** True when the 409 `detail` carries the Schwab token-service re-authorization code. */
+function isSchwabTokenServiceReauth(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const detail = (error as { detail?: unknown }).detail;
+  if (!detail || typeof detail !== "object") return false;
+  return (detail as { code?: unknown }).code === "SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED";
+}
+
 function getTodayYYYYMMDD(): string {
   const d = new Date();
   const y = d.getFullYear();
@@ -372,6 +380,8 @@ export function ImportForm() {
     }
   };
 
+  const schwabReauthRequired = isSchwabTokenServiceReauth(syncError);
+
   const syncErrorMsg = (() => {
     if (!syncError) return null;
     return extractApiError(syncError, "Sync failed.");
@@ -525,7 +535,10 @@ export function ImportForm() {
                   )}
 
                   {syncErrorMsg && (
-                    <p className="text-sm text-danger surface-danger border rounded-md px-3 py-2">
+                    <p
+                      className="text-sm text-danger surface-danger border rounded-md px-3 py-2"
+                      data-testid={schwabReauthRequired ? "schwab-token-service-reauth" : undefined}
+                    >
                       {syncErrorMsg}
                     </p>
                   )}

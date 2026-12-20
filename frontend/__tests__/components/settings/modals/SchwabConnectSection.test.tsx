@@ -151,4 +151,65 @@ describe("SchwabConnectSection", () => {
       expect(toast.success).toHaveBeenCalledWith("Schwab account disconnected");
     });
   });
+
+  describe("remote token source", () => {
+    const mockStatus = (data: Record<string, unknown>) =>
+      (api.getSchwabStatusApiV1BrokerSchwabStatusAccountIdGet as jest.Mock).mockResolvedValue({
+        data: { data },
+      });
+
+    it("shows source, state and remaining days and hides the local controls", async () => {
+      mockStatus({
+        connected: true,
+        token_source: "remote",
+        token_service_state: "connected",
+        refresh_token_expires_at: "2026-12-27T09:00:00Z",
+        days_remaining: 5,
+      });
+
+      renderComponent();
+
+      expect(await screen.findByTestId("schwab-remote-status")).toBeInTheDocument();
+      expect(screen.getByTestId("schwab-remote-source")).toHaveTextContent("Token service");
+      expect(screen.getByTestId("schwab-remote-state")).toHaveTextContent("Connected");
+      expect(screen.getByTestId("schwab-remote-days")).toHaveTextContent("5 days");
+      expect(screen.queryByRole("button", { name: /Connect Schwab/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Disconnect/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Submit" })).not.toBeInTheDocument();
+      expect(screen.queryByPlaceholderText("https://127.0.0.1/?code=...&state=...")).not.toBeInTheDocument();
+    });
+
+    it("hides the controls and explains re-authorization when the token service needs a login", async () => {
+      mockStatus({
+        connected: false,
+        token_source: "remote",
+        token_service_state: "reauth_required",
+        days_remaining: null,
+      });
+
+      renderComponent();
+
+      expect(await screen.findByTestId("schwab-remote-state")).toHaveTextContent("Re-authorization required");
+      expect(screen.getByTestId("schwab-remote-hint")).toHaveTextContent(/token service/);
+      expect(screen.getByTestId("schwab-remote-days")).toHaveTextContent("unknown");
+      expect(screen.queryByRole("button", { name: /Connect Schwab/i })).not.toBeInTheDocument();
+    });
+
+    it("shows the unreachable state", async () => {
+      mockStatus({ connected: false, token_source: "remote", token_service_state: "unreachable" });
+
+      renderComponent();
+
+      expect(await screen.findByTestId("schwab-remote-state")).toHaveTextContent("Token service unreachable");
+    });
+
+    it("keeps the local controls for a local account", async () => {
+      mockStatus({ connected: false, token_source: "local", token_service_state: null });
+
+      renderComponent();
+
+      expect(await screen.findByRole("button", { name: /Connect Schwab/i })).toBeInTheDocument();
+      expect(screen.queryByTestId("schwab-remote-status")).not.toBeInTheDocument();
+    });
+  });
 });

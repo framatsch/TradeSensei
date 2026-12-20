@@ -30,6 +30,13 @@ import {
   type SnapTradeCredentialsInput,
 } from "@/hooks/useSnapTradeLink";
 import { SnapTradeLinkPicker } from "./SnapTradeLinkPicker";
+import { SchwabTokenSourceSwitch } from "./SchwabTokenSourceSwitch";
+import {
+  SCHWAB_TOKEN_SOURCE_KEY,
+  parseSchwabTokenSource,
+  schwabCredentialPayload,
+  schwabFieldsFor,
+} from "./schwabTokenSource";
 
 const BROKER_TYPE_OPTIONS: { value: AccountType; label: string }[] = [
   { value: "manual", label: "Manual" },
@@ -102,9 +109,9 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const filledCredentials = Object.fromEntries(
-        Object.entries(credentials).filter(([, v]) => v.trim() !== "")
-      );
+      const filledCredentials = type === "schwab"
+        ? schwabCredentialPayload(credentials)
+        : Object.fromEntries(Object.entries(credentials).filter(([, v]) => v.trim() !== ""));
       const properties = Object.keys(filledCredentials).length > 0 ? filledCredentials : null;
 
       let accountId = createdAccountId;
@@ -160,11 +167,13 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
     setTestMessage("");
 
     try {
-      const credValues = type !== "manual"
-        ? Object.fromEntries(
-            Object.entries(credentials).filter(([, v]) => v.trim() !== "")
-          )
-        : {};
+      const credValues = type === "schwab"
+        ? schwabCredentialPayload(credentials)
+        : type !== "manual"
+          ? Object.fromEntries(
+              Object.entries(credentials).filter(([, v]) => v.trim() !== "")
+            )
+          : {};
 
       const { error: testErr } = await client.post<unknown, unknown, false>({
         url: `/api/v1/portfolios/${selectedSource?.portfolio_id ?? portfolioId}/accounts/test-connection`,
@@ -204,7 +213,9 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
     createMutation.mutate();
   };
 
-  const credentialFields = type !== "manual" && !reuse ? CREDENTIAL_FIELDS[type] : null;
+  const credentialFields =
+    type === "schwab" ? schwabFieldsFor(parseSchwabTokenSource(credentials[SCHWAB_TOKEN_SOURCE_KEY]))
+    : type !== "manual" && !reuse ? CREDENTIAL_FIELDS[type] : null;
   const canSubmit = name.trim().length > 0 && !createMutation.isPending;
 
   return (
@@ -374,6 +385,16 @@ export function BrokerAccountCreateModal({ portfolioId, portfolioName, onClose }
                   Credentials are encrypted before storage and never returned in plain text.
                 </p>
               </div>
+              {type === "schwab" && (
+                <SchwabTokenSourceSwitch
+                  value={credentials[SCHWAB_TOKEN_SOURCE_KEY]}
+                  disabled={credentialsLocked}
+                  onChange={(source) => {
+                    handleCredentialChange(SCHWAB_TOKEN_SOURCE_KEY, source);
+                    setTestResult(null);
+                  }}
+                />
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {credentialFields.map((field) => (
                   <div key={field.key}>

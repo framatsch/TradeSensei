@@ -32,6 +32,21 @@ interface Props {
   account: Account;
 }
 
+const TOKEN_SERVICE_STATE_LABELS: Record<string, { label: string; tone: "ok" | "warn" | "neutral" }> = {
+  connected: { label: "Connected", tone: "ok" },
+  reauth_required: { label: "Re-authorization required", tone: "warn" },
+  not_configured: { label: "Not configured at the token service", tone: "warn" },
+  rejected: { label: "API key rejected", tone: "warn" },
+  unreachable: { label: "Token service unreachable", tone: "warn" },
+};
+
+const TOKEN_SERVICE_STATE_HINTS: Record<string, string> = {
+  reauth_required: "Log in again at the token service. Then run the sync again; nothing else is needed here.",
+  not_configured: "The token service has no Schwab login for this app yet. Log in at the token service.",
+  rejected: "The token service rejected the API key or the app. Check the key in the account credentials.",
+  unreachable: "The token service did not answer. Check its URL and that it is running.",
+};
+
 export function SchwabConnectSection({ account }: Props) {
   const qc = useQueryClient();
   const [pasteUrl, setPasteUrl] = useState("");
@@ -55,6 +70,7 @@ export function SchwabConnectSection({ account }: Props) {
   });
 
   const connected = statusRes?.connected ?? false;
+  const isRemote = statusRes?.token_source === "remote";
 
   // Authorize Mutation
   const authorizeMutation = useMutation({
@@ -118,6 +134,51 @@ export function SchwabConnectSection({ account }: Props) {
       <div className="flex items-center gap-2 p-4 text-sm text-muted-foreground border border-border rounded-lg mt-4">
         <Loader2 className="h-4 w-4 animate-spin" />
         Checking connection status...
+      </div>
+    );
+  }
+
+  if (isRemote) {
+    const stateKey = statusRes?.token_service_state ?? "unreachable";
+    const state = TOKEN_SERVICE_STATE_LABELS[stateKey] ?? TOKEN_SERVICE_STATE_LABELS.unreachable;
+    const badgeClass =
+      state.tone === "ok"
+        ? "surface-success text-success border"
+        : "bg-secondary text-muted-foreground border border-border";
+    const daysRemaining = statusRes?.days_remaining;
+    return (
+      <div
+        className="border border-border rounded-lg p-4 mt-4 space-y-3 bg-muted/10"
+        data-testid="schwab-remote-status"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-foreground">Schwab Token Service</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              This account gets its access tokens from the token service. The Schwab login happens there.
+            </p>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap ${badgeClass}`}
+            data-testid="schwab-remote-state"
+          >
+            {state.tone === "ok" && <CheckCircle2 className="h-3.5 w-3.5" />}
+            {state.label}
+          </span>
+        </div>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+          <dt className="text-muted-foreground">Token source</dt>
+          <dd className="text-foreground" data-testid="schwab-remote-source">Token service</dd>
+          <dt className="text-muted-foreground">Login valid for</dt>
+          <dd className="text-foreground font-mono" data-testid="schwab-remote-days">
+            {typeof daysRemaining === "number" ? `${daysRemaining} ${daysRemaining === 1 ? "day" : "days"}` : "unknown"}
+          </dd>
+        </dl>
+        {TOKEN_SERVICE_STATE_HINTS[stateKey] && (
+          <p className="text-xs text-muted-foreground" data-testid="schwab-remote-hint">
+            {TOKEN_SERVICE_STATE_HINTS[stateKey]}
+          </p>
+        )}
       </div>
     );
   }

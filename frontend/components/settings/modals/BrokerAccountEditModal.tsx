@@ -30,6 +30,13 @@ import type { Account, AccountType } from "@/lib/types";
 import type { AccountUpdate } from "@/lib/api/types.gen";
 import { SchwabConnectSection } from "./SchwabConnectSection";
 import { SnapTradeLinkSection } from "./SnapTradeLinkSection";
+import { SchwabTokenSourceSwitch } from "./SchwabTokenSourceSwitch";
+import {
+  SCHWAB_TOKEN_SOURCE_KEY,
+  parseSchwabTokenSource,
+  schwabCredentialPayload,
+  schwabFieldsFor,
+} from "./schwabTokenSource";
 import { useClearAccountTrades } from "@/hooks/useAccounts";
 import { AccountClearTradesModal } from "../../accounts/AccountClearTradesModal";
 
@@ -138,9 +145,9 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
 
   const updateMutation = useMutation({
     mutationFn: async () => {
-      const filledCredentials = Object.fromEntries(
-        Object.entries(credentials).filter(([, v]) => v.trim() !== "")
-      );
+      const filledCredentials = account.type === "schwab"
+        ? schwabCredentialPayload(credentials)
+        : Object.fromEntries(Object.entries(credentials).filter(([, v]) => v.trim() !== ""));
       // SnapTrade takes the account number from the linked sub-account; never send it.
       const payload: AccountUpdate =
         account.type === "snaptrade"
@@ -205,11 +212,13 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
     setTestMessage("");
 
     try {
-      const credValues = account.type !== "manual"
-        ? Object.fromEntries(
-            Object.entries(credentials).filter(([, v]) => v.trim() !== "")
-          )
-        : {};
+      const credValues = account.type === "schwab"
+        ? schwabCredentialPayload(credentials)
+        : account.type !== "manual"
+          ? Object.fromEntries(
+              Object.entries(credentials).filter(([, v]) => v.trim() !== "")
+            )
+          : {};
 
       const { error: testErr } = await client.post<unknown, unknown, false>({
         url: `/api/v1/portfolios/${portfolioId}/accounts/test-connection`,
@@ -283,7 +292,10 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
 
 
 
-  const credentialFields = account.type !== "manual" ? CREDENTIAL_FIELDS[account.type] : null;
+  const schwabTokenSource = parseSchwabTokenSource(credentials[SCHWAB_TOKEN_SOURCE_KEY]);
+  const credentialFields = account.type === "schwab"
+    ? schwabFieldsFor(schwabTokenSource)
+    : account.type !== "manual" ? CREDENTIAL_FIELDS[account.type] : null;
   const brokerBadge = BROKER_TYPE_BADGES[account.type] || BROKER_TYPE_BADGES.manual;
   const canSubmit = name.trim().length > 0 && !updateMutation.isPending;
   const canDelete = confirmName.trim() === account.name && !deleteMutation.isPending;
@@ -354,6 +366,15 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
                     : "Stored credentials are loaded for review and can be edited."}
                 </p>
               </div>
+              {account.type === "schwab" && (
+                <SchwabTokenSourceSwitch
+                  value={credentials[SCHWAB_TOKEN_SOURCE_KEY]}
+                  onChange={(source) => {
+                    handleCredentialChange(SCHWAB_TOKEN_SOURCE_KEY, source);
+                    setTestResult(null);
+                  }}
+                />
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {credentialFields.map((field) => (
                   <div key={field.key}>
