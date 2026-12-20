@@ -186,7 +186,7 @@ Connection errors, timeouts (`SCHWAB_TOKEN_SERVICE_TIMEOUT_SECONDS`, default 5),
 - **THEN** the operation SHALL fail with HTTP 400 and a message naming the app identifier, without retry
 
 ### Requirement: Test connection in remote mode
-For remote mode the Schwab connection test SHALL fetch an access token from the token service and call the Schwab account-numbers endpoint with it. It SHALL use the token-source properties supplied in the request and fall back to the properties stored on the account, like the other broker connection tests. It SHALL NOT require stored OAuth tokens, an app key or an app secret. The forced-refresh rule and the error mapping of this capability SHALL apply.
+For remote mode the Schwab connection test SHALL fetch an access token from the token service and call the Schwab account-numbers endpoint with it. It SHALL use the token-source properties supplied in the request and fall back to the properties stored on the account, like the other broker connection tests. A stored API key SHALL only be combined with the stored URL: if the request carries a URL that differs from the stored one, it SHALL also carry the API key. It SHALL NOT require stored OAuth tokens, an app key or an app secret. The forced-refresh rule and the error mapping of this capability SHALL apply.
 
 #### Scenario: Test with stored remote properties
 - **WHEN** a connection test is requested for a saved remote account without properties in the request

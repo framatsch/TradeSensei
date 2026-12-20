@@ -55,7 +55,11 @@ Errors use Problem Details (`application/problem+json`) with a `code`:
 | 403 | `APP_NOT_ALLOWED` | The key is valid but not bound to the requested `app_id`. Not retried. Logged as an error. |
 | 503 | `REAUTH_REQUIRED` | The refresh token is expired or revoked, so a human must log in at the token service. |
 | 503 | `UPSTREAM_UNAVAILABLE` | Schwab's token endpoint failed. Transient. |
-| 429 | `REFRESH_RATE_LIMITED` | Forced refresh called too often. |
+| 429 | `REFRESH_RATE_LIMITED` | Forced refresh called too often. `Retry-After` is read as whole seconds, ignored if not finite, and capped at one hour. |
+| 503 | `ENCRYPTION_UNAVAILABLE` | The token service cannot decrypt its stored tokens right now. Transient, handled like `UPSTREAM_UNAVAILABLE`. |
+| 422 | `VALIDATION_ERROR` | The token service refused the request itself (for example a malformed `app_id`). Not retried, not a transient failure. Logged as an error. |
+
+Any other 3xx or 4xx answer (for example 404 from a wrong base path) is also not transient: it is reported as a configuration error that asks the user to check the URL.
 
 ## Goals / Non-Goals
 
@@ -118,6 +122,10 @@ A module-level cache in `token_service.py` holds `(access_token, expires_at, ref
 - If a renewal fails with a transient error and the cached token is still before `expires_at`, the cached token is used.
 - The token is never written to `account_properties`, to disk or to logs. Each backend process has its own cache; a restart only costs one fetch.
 - Changing the URL or the key of an account changes the cache key, so no explicit invalidation is needed.
+- After a transient failure without a usable cached token, the failure is remembered for 10 seconds per key. Callers in that window get the same failure without another request, so an outage costs one request instead of one per caller. `REAUTH_REQUIRED` and key rejections are never remembered, so recovery stays automatic (D8).
+- After a 429 on a forced refresh, no further forced refresh is sent for that key until the `Retry-After` time has passed (30 seconds if the header is missing, at most one hour).
+- A forced refresh first checks the cache: if it already holds a token that expires later than the rejected one, that token is used without a request.
+- The cache holds at most 256 entries per table; expired entries are dropped on access and unused locks are released.
 
 ### D6 Forced refresh on Schwab 401, at most once per operation
 
@@ -137,7 +145,8 @@ No new HTTP error shapes are introduced. The sync and test-connection routes alr
 |---|---|---|
 | 503 `REAUTH_REQUIRED` | `BrokerReauthorizationRequiredError(code="SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED")` | 409 with `code` and message |
 | 401 `INVALID_SERVICE_KEY`, 403 `SERVICE_KEY_DISABLED`, 403 `APP_NOT_ALLOWED` | `ConfigurationError` naming the cause | 400 |
-| 503 `UPSTREAM_UNAVAILABLE`, 429 `REFRESH_RATE_LIMITED`, timeout, connection error, other 5xx (and no usable cached token) | `UpstreamServiceUnavailableError` | 503 |
+| 503 `UPSTREAM_UNAVAILABLE`, 503 `ENCRYPTION_UNAVAILABLE`, 429 `REFRESH_RATE_LIMITED`, timeout, connection error, other 5xx (and no usable cached token) | `UpstreamServiceUnavailableError` | 503 (with `Retry-After` for 429) |
+| 422 `VALIDATION_ERROR`, any other unexpected 3xx/4xx answer | `ConfigurationError` asking to check the URL and app identifier | 400 |
 | Missing URL or API key, URL not allowed | `ConfigurationError` | 400 |
 
 The `REAUTH_REQUIRED` message tells the user to re-authorize at the token service. It does not point to the local Connect button.

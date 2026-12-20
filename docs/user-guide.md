@@ -136,7 +136,7 @@ To use a token service:
 
 The Schwab section of the account dialog then shows the token source, the state of the token service and how many days the Schwab login stays valid. The **Connect Schwab** and **Disconnect** controls are hidden, because the login happens at the token service.
 
-**"Re-authorize Schwab at the token service."** The Schwab login at the token service expired. Log in again there. Then start the sync again; nothing else is needed in Trade Sensei.
+**"Schwab authorization has expired at the token service. Re-authorize at the token service, then retry."** The Schwab login at the token service expired. Log in again there. Then start the sync again; nothing else is needed in Trade Sensei.
 
 **Warning:** a local login for a Schwab app that a token service also manages revokes the token service's login and breaks every other client of that app. Use the local login only for an app that no token service manages. If you did it by mistake, log in at the token service again.
 
