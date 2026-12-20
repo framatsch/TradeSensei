@@ -51,12 +51,12 @@ const schwabAccount: Account = {
   created_at: "2024-01-01T00:00:00Z",
 };
 
-async function renderModal(properties: Record<string, string> = {}) {
+async function renderModal(properties: Record<string, string> = {}, queryClient: QueryClient = new QueryClient()) {
   mockCredentials.mockResolvedValue({ data: { data: { properties } }, error: null });
   const onClose = jest.fn();
   await act(async () => {
     render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={queryClient}>
         <BrokerAccountEditModal account={schwabAccount} onClose={onClose} />
       </QueryClientProvider>,
     );
@@ -119,6 +119,17 @@ describe("BrokerAccountEditModal Schwab token source", () => {
       schwab_token_service_url: "https://tokens.example.com",
       schwab_token_service_api_key: "fake-key",
     });
+  });
+
+  it("invalidates the Schwab status after saving so the panel matches the new token source", async () => {
+    const queryClient = new QueryClient();
+    const invalidate = jest.spyOn(queryClient, "invalidateQueries");
+    await renderModal({ schwab_app_key: "key-1", schwab_app_secret: "secret-1" }, queryClient);
+
+    fireEvent.click(screen.getByTestId("save-edit-account"));
+
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalled());
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["schwabStatus", "acct-s"] }));
   });
 
   it("saves the local source with app key and secret and always sends the source", async () => {

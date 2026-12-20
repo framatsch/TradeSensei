@@ -171,6 +171,8 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounts"] });
+      // The token source may have changed, which changes what the Schwab status panel shows.
+      qc.invalidateQueries({ queryKey: ["schwabStatus", account.id] });
       toast.success("Account updated");
       onClose();
     },
