@@ -57,6 +57,11 @@ _REMOTE_SOURCE_409 = {
 }
 
 
+def _retry_after_headers(exc: UpstreamServiceUnavailableError) -> dict[str, str] | None:
+    """Return a ``Retry-After`` header (whole seconds) when the upstream told us how long to wait."""
+    return {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+
+
 def _remote_source_conflict(exc: SchwabTokenSourceRemoteError) -> HTTPException:
     """Build the HTTP 409 for a local OAuth action on a remote-token-source account."""
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": exc.code, "message": str(exc)})
@@ -170,6 +175,7 @@ async def sync_account(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
+            headers=_retry_after_headers(exc),
         ) from exc
     except BrokerReauthorizationRequiredError as exc:
         raise HTTPException(

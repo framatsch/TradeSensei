@@ -400,3 +400,136 @@ async def test_force_refresh_rate_limited_is_upstream_unavailable(monkeypatch: p
     old = await get_access_token(URL, API_KEY)
     with pytest.raises(UpstreamServiceUnavailableError):
         await force_refresh_access_token(URL, API_KEY, old)
+
+
+# ---- review fixes: InvalidURL, deadline, size limit, backoff, cooldown, memory ----------
+
+
+async def test_invalid_url_error_from_httpx_is_transient_not_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body()))
+    async with SchwabTokenServiceClient(URL, API_KEY) as client:
+
+        async def boom(*_a: object, **_k: object) -> httpx.Response:
+            raise httpx.InvalidURL("bad url with " + API_KEY)
+
+        monkeypatch.setattr(client._http, "send", boom)
+        with pytest.raises(TokenServiceUnavailable) as exc_info:
+            await client.fetch_access_token()
+    assert API_KEY not in str(exc_info.value)
+
+
+async def test_overall_deadline_covers_a_slow_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(token_service.settings, "schwab_token_service_timeout_seconds", 0.2)
+
+    class SlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self):  # type: ignore[no-untyped-def]
+            yield b"{"
+            await asyncio.sleep(2)
+            yield b"}"
+
+    monkeypatch.setattr(token_service, "TOKEN_SERVICE_TRANSPORT", httpx.MockTransport(lambda _r: httpx.Response(200, stream=SlowStream())))
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(UpstreamServiceUnavailableError):
+        await get_access_token(URL, API_KEY)
+    assert asyncio.get_running_loop().time() - started < 1.5
+
+
+async def test_oversized_response_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    big = {"access_token": "x" * (token_service.MAX_RESPONSE_BYTES + 10), "expires_at": _iso(datetime.now(UTC) + timedelta(hours=1)), "app_key": "k"}
+    _install(monkeypatch, lambda _r: httpx.Response(200, json=big))
+    async with SchwabTokenServiceClient(URL, API_KEY) as client:
+        with pytest.raises(InvalidTokenServiceResponse):
+            await client.fetch_access_token()
+
+
+async def test_response_just_below_the_limit_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = _token_body()
+    body["access_token"] = "x" * 60000
+    _install(monkeypatch, lambda _r: httpx.Response(200, json=body))
+    async with SchwabTokenServiceClient(URL, API_KEY) as client:
+        assert len((await client.fetch_access_token()).access_token) == 60000
+
+
+async def test_parallel_callers_during_an_outage_cause_one_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _install(monkeypatch, lambda _r: _problem(503, "UPSTREAM_UNAVAILABLE"))
+    results = await asyncio.gather(*(get_access_token(URL, API_KEY) for _ in range(10)), return_exceptions=True)
+    assert all(isinstance(r, UpstreamServiceUnavailableError) for r in results)
+    assert len(recorder.requests) == 1
+    with pytest.raises(UpstreamServiceUnavailableError):
+        await get_access_token(URL, API_KEY)
+    assert len(recorder.requests) == 1
+
+
+async def test_failure_backoff_elapses(monkeypatch: pytest.MonkeyPatch) -> None:
+    responses = iter([_problem(503, "UPSTREAM_UNAVAILABLE"), httpx.Response(200, json=_token_body())])
+    recorder = _install(monkeypatch, lambda _r: next(responses))
+    monkeypatch.setattr(token_service, "FAILURE_BACKOFF_SECONDS", 0.05)
+    with pytest.raises(UpstreamServiceUnavailableError):
+        await get_access_token(URL, API_KEY)
+    await asyncio.sleep(0.1)
+    assert (await get_access_token(URL, API_KEY)).access_token == ACCESS
+    assert len(recorder.requests) == 2
+
+
+async def test_rate_limit_sets_cooldown_and_exposes_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    responses = iter([httpx.Response(200, json=_token_body(access="old")), _problem(429, "REFRESH_RATE_LIMITED", {"Retry-After": "7"})])
+    recorder = _install(monkeypatch, lambda _r: next(responses))
+    old = await get_access_token(URL, API_KEY)
+    with pytest.raises(UpstreamServiceUnavailableError) as first:
+        await force_refresh_access_token(URL, API_KEY, old)
+    assert first.value.retry_after == 7
+    assert "7 seconds" in str(first.value)
+    with pytest.raises(UpstreamServiceUnavailableError) as second:
+        await force_refresh_access_token(URL, API_KEY, old)
+    assert second.value.retry_after is not None
+    assert 1 <= second.value.retry_after <= 7
+    assert len(recorder.requests) == 2
+
+
+async def test_rate_limit_without_retry_after_still_cools_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    responses = iter([httpx.Response(200, json=_token_body()), _problem(429, "REFRESH_RATE_LIMITED")])
+    recorder = _install(monkeypatch, lambda _r: next(responses))
+    old = await get_access_token(URL, API_KEY)
+    for _ in range(2):
+        with pytest.raises(UpstreamServiceUnavailableError):
+            await force_refresh_access_token(URL, API_KEY, old)
+    assert len(recorder.requests) == 2
+
+
+async def test_force_refresh_returns_newer_cached_token_without_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body(seconds=1800, access="newer")))
+    newer = await get_access_token(URL, API_KEY)
+    rejected = token_service.AccessToken(access_token="stale", expires_at=newer.expires_at - timedelta(minutes=20))
+    assert await force_refresh_access_token(URL, API_KEY, rejected) is newer
+    assert len(recorder.requests) == 1
+
+
+async def test_force_refresh_of_the_current_token_still_calls_the_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = iter([_token_body(access="a"), _token_body(access="b")])
+    recorder = _install(monkeypatch, lambda _r: httpx.Response(200, json=next(bodies)))
+    current = await get_access_token(URL, API_KEY)
+    assert (await force_refresh_access_token(URL, API_KEY, current)).access_token == "b"
+    assert len(recorder.requests) == 2
+
+
+async def test_locks_are_released_and_expired_entries_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body(seconds=-5)))
+    await get_access_token(URL, API_KEY)
+    assert token_service._KEY_LOCKS == {}
+    assert token_service._TOKEN_CACHE == {}
+    token_service._TOKEN_CACHE[token_service.cache_key(URL, API_KEY)] = token_service.AccessToken(
+        access_token="stale", expires_at=datetime.now(UTC) - timedelta(seconds=1)
+    )
+    _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body(seconds=1800)))
+    await get_access_token(URL, "another-key")
+    assert token_service.cache_key(URL, API_KEY) not in token_service._TOKEN_CACHE
+    assert token_service._KEY_LOCKS == {}
+
+
+async def test_cache_size_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body()))
+    monkeypatch.setattr(token_service, "MAX_CACHE_ENTRIES", 5)
+    for i in range(12):
+        await get_access_token(URL, f"key-{i}")
+    assert len(token_service._TOKEN_CACHE) <= 5
+    assert token_service.cache_key(URL, "key-11") in token_service._TOKEN_CACHE

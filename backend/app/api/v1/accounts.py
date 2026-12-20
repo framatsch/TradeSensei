@@ -301,7 +301,8 @@ async def test_connection(
     except AccountNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Account not found.") from exc
     except UpstreamServiceUnavailableError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc), headers=headers) from exc
     except BrokerReauthorizationRequiredError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

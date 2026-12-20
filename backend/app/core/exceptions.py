@@ -175,7 +175,15 @@ class SchwabTokenSourceRemoteError(ConfigurationError):
 
 
 class UpstreamServiceUnavailableError(ConfigurationError):
-    """Raised when an upstream broker API is temporarily unavailable."""
+    """Raised when an upstream broker API is temporarily unavailable.
+
+    Attributes:
+        retry_after: Seconds after which a retry makes sense, if known.
+    """
+
+    def __init__(self, message: str, *, retry_after: int | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class UnsupportedContentTypeError(ValueError):

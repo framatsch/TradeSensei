@@ -323,13 +323,12 @@ class SchwabOAuth:
         redirect_url: str,
     ) -> None:
         """Complete OAuth in paste mode from the pasted redirect URL."""
-        if settings.schwab_oauth_mode != "paste":
-            raise ConfigurationError("Schwab OAuth completion via pasted URL is only available in paste mode.")
-
         account = await self._account_repo.get_by_id_with_properties(account_id, user_id)
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found.")
         self._reject_remote(account)
+        if settings.schwab_oauth_mode != "paste":
+            raise ConfigurationError("Schwab OAuth completion via pasted URL is only available in paste mode.")
 
         parsed = urlparse(redirect_url)
         query = parse_qs(parsed.query)
@@ -395,7 +394,7 @@ class SchwabOAuth:
             service_status = await get_service_status(url, api_key)
         except (InvalidServiceKey, AppNotAllowed):
             state = "rejected"
-        except (TokenServiceError, ConfigurationError):
+        except (TokenServiceError, ConfigurationError, httpx.InvalidURL):
             logger.warning("Token service status unavailable for account %s", account.id)
         else:
             if service_status.state in _KNOWN_STATES:

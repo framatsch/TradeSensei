@@ -32,12 +32,17 @@ the raised errors. Access tokens are excluded from ``repr``.
 
 import asyncio
 import hashlib
+import ipaddress
 import logging
-from collections.abc import Mapping
+import math
+import re
+import time
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 
@@ -56,6 +61,17 @@ _HTTP_SERVER_ERROR = 500
 _HTTP_SUCCESS_MIN = 200
 _HTTP_SUCCESS_MAX = 300
 _HTTP_SERVICE_UNAVAILABLE = 503
+
+MAX_RESPONSE_BYTES = 64 * 1024
+"""Upper bound for a token-service response body; larger bodies are treated as a failure."""
+FAILURE_BACKOFF_SECONDS = 10.0
+"""After a failed fetch without a usable cached token, callers get the same failure for this long."""
+DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 30.0
+"""Cooldown for forced refreshes when a 429 carries no ``Retry-After``."""
+MAX_CACHE_ENTRIES = 256
+"""Upper bound for cached tokens, remembered failures and cooldowns."""
+_HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+_FORBIDDEN_URL_CHARS_RE = re.compile(r"[\x00-\x20\x7f-\x9f\\]")
 
 TOKEN_SERVICE_TRANSPORT: httpx.AsyncBaseTransport | None = None
 """Optional ``httpx`` transport used for every token-service request. Test seam only."""
@@ -78,10 +94,12 @@ def validate_token_service_url(url: str) -> str:
         ValueError: If any rule is violated. The message never contains the URL.
     """
     candidate = url.strip()
+    if _FORBIDDEN_URL_CHARS_RE.search(candidate):
+        raise ValueError("schwab_token_service_url must not contain whitespace, control characters or backslashes")
     try:
         parts = urlsplit(candidate)
         hostname = parts.hostname
-        parts.port  # noqa: B018  # accessing the port validates it
+        port = parts.port
     except ValueError as exc:
         raise ValueError("schwab_token_service_url is not a valid URL") from exc
     if parts.scheme not in {"http", "https"} or not hostname:
@@ -90,14 +108,35 @@ def validate_token_service_url(url: str) -> str:
         raise ValueError("schwab_token_service_url must not contain credentials")
     if parts.query or parts.fragment or "?" in candidate or "#" in candidate:
         raise ValueError("schwab_token_service_url must not contain a query or fragment")
+    if not _is_valid_host(hostname):
+        raise ValueError("schwab_token_service_url has an invalid host")
     if parts.scheme == "http" and not hostname.lower().endswith(SCHWAB_TOKEN_SERVICE_CLUSTER_HOST_SUFFIXES):
         raise ValueError("schwab_token_service_url must use https (http is only allowed for cluster-internal hosts)")
-    return candidate.rstrip("/")
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    netloc = host if port is None else f"{host}:{port}"
+    return urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
+
+
+def _is_valid_host(hostname: str) -> bool:
+    """Accept DNS names and IP literals only (no ``%``, no scope ids, no odd characters)."""
+    if "%" in hostname:
+        return False
+    if ":" in hostname:
+        try:
+            ipaddress.IPv6Address(hostname)
+        except ValueError:
+            return False
+        return True
+    return _HOSTNAME_RE.fullmatch(hostname) is not None
 
 
 # ---------------------------------------------------------------------------
 # Errors
 # ---------------------------------------------------------------------------
+
+
+class _ResponseTooLarge(Exception):
+    """Internal marker: the response body exceeded ``MAX_RESPONSE_BYTES``."""
 
 
 class TokenServiceError(Exception):
@@ -315,17 +354,39 @@ class SchwabTokenServiceClient:
     async def _request(self, method: str, suffix: str, *, json: dict[str, Any] | None = None) -> httpx.Response:
         headers = {"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"}
         try:
-            response = await self._http.request(method, self._url(suffix), headers=headers, json=json)
-        except httpx.TimeoutException:
+            # One overall deadline for connect, send and the full body, not only per phase.
+            async with asyncio.timeout(self._timeout):
+                request = self._http.build_request(method, self._url(suffix), headers=headers, json=json)
+                response = await self._read_limited(await self._http.send(request, stream=True))
+        except (TimeoutError, httpx.TimeoutException):
             logger.warning("Token service request timed out", extra={"path": suffix})
             raise TokenServiceUnavailable(f"Token service did not answer within {self._timeout:g}s") from None
-        except httpx.HTTPError as exc:
+        except _ResponseTooLarge:
+            logger.warning("Token service response too large", extra={"path": suffix})
+            raise InvalidTokenServiceResponse("Token service response is too large") from None
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             # Only the exception class is reported: httpx errors reference the request and its headers.
             logger.warning("Token service request failed", extra={"path": suffix, "error_type": type(exc).__name__})
             raise TokenServiceUnavailable(f"Token service request failed ({type(exc).__name__})") from None
         if _HTTP_SUCCESS_MIN <= response.status_code < _HTTP_SUCCESS_MAX:
             return response
         raise self._error_for(response)
+
+    @staticmethod
+    async def _read_limited(response: httpx.Response) -> httpx.Response:
+        """Read the body of a streamed response, refusing more than ``MAX_RESPONSE_BYTES``."""
+        try:
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.aiter_bytes():
+                size += len(chunk)
+                if size > MAX_RESPONSE_BYTES:
+                    raise _ResponseTooLarge
+                chunks.append(chunk)
+        finally:
+            await response.aclose()
+        headers = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in {"content-encoding", "content-length", "transfer-encoding"}]
+        return httpx.Response(response.status_code, headers=headers, content=b"".join(chunks), request=response.request)
 
     def _error_for(self, response: httpx.Response) -> TokenServiceError:
         status = response.status_code
@@ -448,7 +509,9 @@ def to_domain_error(exc: TokenServiceError) -> ConfigurationError:
     if isinstance(exc, AppNotAllowed):
         return ConfigurationError(f"The token-service API key is not allowed to use the app '{exc.app_id}'.")
     if isinstance(exc, RefreshRateLimited):
-        return UpstreamServiceUnavailableError("The token service rate-limited the token refresh. Try again later.")
+        retry_after = math.ceil(exc.retry_after) if exc.retry_after is not None else None
+        suffix = f" Try again in {retry_after} seconds." if retry_after is not None else " Try again later."
+        return UpstreamServiceUnavailableError(f"The token service rate-limited the token refresh.{suffix}", retry_after=retry_after)
     return UpstreamServiceUnavailableError("The token service is unavailable. Try again later.")
 
 
@@ -458,7 +521,19 @@ def to_domain_error(exc: TokenServiceError) -> ConfigurationError:
 
 CacheKey = tuple[str, str, str]
 _TOKEN_CACHE: dict[CacheKey, AccessToken] = {}
-_KEY_LOCKS: dict[CacheKey, asyncio.Lock] = {}
+_FAILURES: dict[CacheKey, tuple[float, TokenServiceError]] = {}
+_COOLDOWNS: dict[CacheKey, float] = {}
+
+
+class _LockEntry:
+    """A per-key lock together with the number of tasks that currently hold or await it."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.users = 0
+
+
+_KEY_LOCKS: dict[CacheKey, _LockEntry] = {}
 
 
 def cache_key(base_url: str, api_key: str, app_id: str | None = None) -> CacheKey:
@@ -468,8 +543,10 @@ def cache_key(base_url: str, api_key: str, app_id: str | None = None) -> CacheKe
 
 
 def clear_token_cache() -> None:
-    """Drop every cached token and lock (used by tests)."""
+    """Drop every cached token, failure, cooldown and lock (used by tests)."""
     _TOKEN_CACHE.clear()
+    _FAILURES.clear()
+    _COOLDOWNS.clear()
     _KEY_LOCKS.clear()
 
 
@@ -477,11 +554,34 @@ def _usable(token: AccessToken, margin: float) -> bool:
     return token.seconds_remaining() > margin
 
 
-def _lock_for(key: CacheKey) -> asyncio.Lock:
-    lock = _KEY_LOCKS.get(key)
-    if lock is None:
-        lock = _KEY_LOCKS[key] = asyncio.Lock()
-    return lock
+def _prune() -> None:
+    """Drop expired tokens, elapsed failures and cooldowns, and cap every table at ``MAX_CACHE_ENTRIES``."""
+    now = time.monotonic()
+    for key in [k for k, token in _TOKEN_CACHE.items() if token.seconds_remaining() <= 0]:
+        del _TOKEN_CACHE[key]
+    for key in [k for k, (until, _) in _FAILURES.items() if until <= now]:
+        del _FAILURES[key]
+    for key in [k for k, until in _COOLDOWNS.items() if until <= now]:
+        del _COOLDOWNS[key]
+    for table in (_TOKEN_CACHE, _FAILURES, _COOLDOWNS):
+        while len(table) > MAX_CACHE_ENTRIES:
+            del table[next(iter(table))]
+
+
+@asynccontextmanager
+async def _key_lock(key: CacheKey) -> AsyncIterator[None]:
+    """Serialise work per key; the lock entry is removed again when nobody uses it."""
+    entry = _KEY_LOCKS.get(key)
+    if entry is None:
+        entry = _KEY_LOCKS[key] = _LockEntry()
+    entry.users += 1
+    try:
+        async with entry.lock:
+            yield
+    finally:
+        entry.users -= 1
+        if entry.users == 0 and _KEY_LOCKS.get(key) is entry:
+            del _KEY_LOCKS[key]
 
 
 def _build_client(base_url: str, api_key: str) -> SchwabTokenServiceClient:
@@ -498,12 +598,20 @@ def _discard_on_rejection(key: CacheKey, exc: TokenServiceError) -> None:
         logger.error("Token service rejected the configured API key or app (%s)", exc.code or type(exc).__name__)
 
 
+def _remember_failure(key: CacheKey, exc: TokenServiceError) -> None:
+    """Remember a transient failure so concurrent and immediately following callers do not hit the service again."""
+    if isinstance(exc, TokenServiceUnavailable) or type(exc) is TokenServiceError:
+        _FAILURES[key] = (time.monotonic() + FAILURE_BACKOFF_SECONDS, exc)
+
+
 async def get_access_token(base_url: str, api_key: str) -> AccessToken:
     """Return a token for the service, from the cache while it is still fresh.
 
     A cached token is reused while more than ``schwab_token_refresh_margin_seconds``
     remain. Concurrent callers for the same key share one fetch. If a renewal fails
-    transiently and the cached token has not yet expired, that token is used.
+    transiently and the cached token has not yet expired, that token is used. Without a
+    usable token, a transient failure is remembered for ``FAILURE_BACKOFF_SECONDS`` and
+    every caller in that window gets the same failure without another request.
 
     Raises:
         ConfigurationError: If the URL is not allowed or the key or app is rejected.
@@ -512,24 +620,34 @@ async def get_access_token(base_url: str, api_key: str) -> AccessToken:
     """
     key = cache_key(base_url, api_key)
     margin = settings.schwab_token_refresh_margin_seconds
+    _prune()
     cached = _TOKEN_CACHE.get(key)
     if cached is not None and _usable(cached, margin):
         return cached
     client = _build_client(base_url, api_key)
     try:
-        async with _lock_for(key):
+        async with _key_lock(key):
+            _prune()
             cached = _TOKEN_CACHE.get(key)
             if cached is not None and _usable(cached, margin):
                 return cached
+            failure = _FAILURES.get(key)
+            if failure is not None:
+                if cached is not None and cached.seconds_remaining() > 0:
+                    return cached
+                raise to_domain_error(failure[1]) from None
             try:
                 token = await client.fetch_access_token()
             except TokenServiceError as exc:
                 _discard_on_rejection(key, exc)
+                _remember_failure(key, exc)
                 if isinstance(exc, TokenServiceUnavailable) and cached is not None and cached.seconds_remaining() > 0:
                     logger.warning("Token service unavailable; using the cached token")
                     return cached
                 raise to_domain_error(exc) from None
             _TOKEN_CACHE[key] = token
+            _FAILURES.pop(key, None)
+            _prune()
             return token
     finally:
         await client.aclose()
@@ -537,6 +655,10 @@ async def get_access_token(base_url: str, api_key: str) -> AccessToken:
 
 async def force_refresh_access_token(base_url: str, api_key: str, rejected: AccessToken) -> AccessToken:
     """Ask the service for a new token after Schwab rejected ``rejected`` and cache the answer.
+
+    If the cache already holds a token that expires later than ``rejected``, that token is
+    returned without a request. After a 429, no further forced refresh is sent for this key
+    until the ``Retry-After`` time has passed.
 
     Raises:
         ConfigurationError: If the URL is not allowed or the key or app is rejected.
@@ -546,13 +668,28 @@ async def force_refresh_access_token(base_url: str, api_key: str, rejected: Acce
     key = cache_key(base_url, api_key)
     client = _build_client(base_url, api_key)
     try:
-        async with _lock_for(key):
+        async with _key_lock(key):
+            _prune()
+            newer = _TOKEN_CACHE.get(key)
+            if newer is not None and newer.expires_at > rejected.expires_at and newer.seconds_remaining() > 0:
+                return newer
+            cooldown_until = _COOLDOWNS.get(key)
+            if cooldown_until is not None and cooldown_until > time.monotonic():
+                remaining = max(1, math.ceil(cooldown_until - time.monotonic()))
+                raise UpstreamServiceUnavailableError(
+                    f"The token service rate-limited the token refresh. Try again in {remaining} seconds.", retry_after=remaining
+                )
             try:
                 token = await client.force_refresh(rejected)
             except TokenServiceError as exc:
                 _discard_on_rejection(key, exc)
+                if isinstance(exc, RefreshRateLimited):
+                    wait = exc.retry_after if exc.retry_after is not None else DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS
+                    _COOLDOWNS[key] = time.monotonic() + wait
                 raise to_domain_error(exc) from None
             _TOKEN_CACHE[key] = token
+            _COOLDOWNS.pop(key, None)
+            _prune()
             return token
     finally:
         await client.aclose()
