@@ -158,6 +158,31 @@ class TestStatusRoute:
         assert _TS_KEY not in response.text
         assert _TS_URL not in response.text
 
+    async def test_remote_status_with_full_client_url(self, client: AsyncClient, token_svc: Callable[..., list[httpx.Request]]) -> None:
+        body = {"state": "connected", "expires_at": _iso(900), "refresh_token_expires_at": _iso(86400), "last_refresh_at": None}
+        seen = token_svc(lambda _r: httpx.Response(200, json=body))
+        token = await _register(client, "rts_st_full_url")
+        _, account_id = await _create_account(client, token, {**_REMOTE_PROPS, "schwab_token_service_url": f"{_TS_URL}/v1/schwab/apps/my-app/"})
+        response = await client.get(f"/api/v1/broker/schwab/status/{account_id}", headers=_auth(token))
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["token_service_state"] == "connected"
+        assert [str(r.url) for r in seen] == [f"{_TS_URL}/v1/schwab/apps/my-app/status"]
+
+    async def test_create_rejects_endpoint_url(self, client: AsyncClient) -> None:
+        token = await _register(client, "rts_endpoint_url")
+        portfolio = await client.post("/api/v1/portfolios", json={"name": "P", "base_currency": "USD"}, headers=_auth(token))
+        response = await client.post(
+            f"/api/v1/portfolios/{portfolio.json()['data']['id']}/accounts",
+            json={
+                "name": "Schwab",
+                "type": "schwab",
+                "properties": {**_REMOTE_PROPS, "schwab_token_service_url": f"{_TS_URL}/v1/schwab/apps/my-app/access-token"},
+            },
+            headers=_auth(token),
+        )
+        assert response.status_code == 422, response.text
+        assert "/v1/schwab/apps/<app_id>" in response.text
+
     async def test_remote_status_answers_200_when_token_service_is_down(self, client: AsyncClient, token_svc: Callable[..., list[httpx.Request]]) -> None:
         def down(_r: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("refused")

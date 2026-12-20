@@ -24,7 +24,7 @@ All endpoints require `Authorization: Bearer <service-api-key>`. Each client ser
 | `POST` | `/v1/schwab/apps/{app_id}/access-token/refresh` | Force one refresh. Used after Schwab answered 401 for a token the service considered valid. Idempotent per rejected token, see below. The service rate-limits this route. |
 | `GET` | `/v1/schwab/apps/{app_id}/status` | Connection state of that app without token values. |
 
-Trade Sensei uses `app_id = default`, configurable as `SCHWAB_TOKEN_SERVICE_APP_ID`.
+Trade Sensei takes the `app_id` from the account URL (`<base>/v1/schwab/apps/<app_id>`); for a plain base URL it uses `SCHWAB_TOKEN_SERVICE_APP_ID` (default `default`).
 
 `200` body of both access-token routes:
 
@@ -110,11 +110,11 @@ The rules are checked when the account is saved (HTTP 422) and again before ever
 
 `SchwabClient` already sends each request with plain httpx and an explicit bearer token. No Schwab client library is involved, so there is nothing that could try to refresh on its own and no spike is needed. `SchwabRemoteSync.fetch` and `SchwabConnection.test` drop their checks for app key, app secret and stored tokens when the account is remote.
 
-The app identifier is the operator setting `SCHWAB_TOKEN_SERVICE_APP_ID` (default `default`), not an account property, to keep the account form at one switch and two fields.
+The account URL is the complete client URL that the token service shows for copying, `<base>/v1/schwab/apps/<app_id>`, so the app identifier travels with the URL and the account form stays at one switch and two fields. `split_token_service_url` in `token_service.py` splits it into base URL and `app_id`; validation, request URLs and the cache key all use it. A plain base URL is still accepted (legacy); the app identifier then comes from the operator setting `SCHWAB_TOKEN_SERVICE_APP_ID` (default `default`). An `app_id` in the URL wins over the setting. A path that contains `/v1/schwab` but does not end in `/v1/schwab/apps/<app_id>` (for example a copied `/access-token` endpoint) is rejected at save time.
 
 ### D5 In-memory cache with single-flight
 
-A module-level cache in `token_service.py` holds `(access_token, expires_at, refresh_token_expires_at)` per cache key. The key is the tuple of token-service URL, `app_id` and a SHA-256 digest of the API key.
+A module-level cache in `token_service.py` holds `(access_token, expires_at, refresh_token_expires_at)` per cache key. The key is the tuple of token-service base URL, effective `app_id` and a SHA-256 digest of the API key.
 
 - Accounts that point at the same token service with the same key share one token and one fetch. Accounts with a different key never see each other's cached token, even for the same URL.
 - A token is reused while more than `SCHWAB_TOKEN_REFRESH_MARGIN_SECONDS` (default 120, must be below 300) remain until `expires_at`.
@@ -186,7 +186,6 @@ In remote mode the handler calls `GET /v1/schwab/apps/{app_id}/status` once per 
 
 - **The token service becomes a dependency for remote accounts.** Mitigation: a cached token bridges short outages, the failure is a clear 503, and local mode remains available.
 - **The owner can read the API key back**, like the Schwab app secret today. Accepted for consistency (D2). The key only yields short-lived access tokens for the apps it is bound to and can be revoked at the token service.
-- **One `app_id` per instance.** Users of one instance who use different token services must agree on the app identifier. Accepted for now, see Open Questions.
 - **Shared rate limits.** Other services of the same operator that read tokens for the same Schwab app share its request budget. Trade Sensei's request volume is low; this is accepted.
 - **Stale local tokens after a long time in remote mode.** Switching back to `local` after more than 7 days needs a new local login. That is the normal local behaviour.
 
@@ -201,5 +200,4 @@ No database migration and no data backfill are needed.
 
 ## Open Questions
 
-- **`app_id` per account.** If users of one instance need different app identifiers, an optional account property `schwab_token_service_app_id` can override the instance default later without changing the contract.
 - **Write-only API key.** If the key should not be readable after saving, adding it to `WRITE_ONLY_PROPERTY_KEYS` is a small follow-up. It would differ from how the Schwab app secret is handled.

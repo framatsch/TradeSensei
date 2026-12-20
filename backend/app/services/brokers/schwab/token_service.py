@@ -75,23 +75,31 @@ MAX_CACHE_ENTRIES = 256
 """Upper bound for cached tokens, remembered failures and cooldowns."""
 _HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 _FORBIDDEN_URL_CHARS_RE = re.compile(r"[\x00-\x20\x7f-\x9f\\]")
+_APP_PATH_RE = re.compile(r"^(?P<base>.*?)/v1/schwab/apps/(?P<app_id>[a-z0-9][a-z0-9-]{0,62})$")
+_SERVICE_PATH_RE = re.compile(r"/v1/schwab(?:/|$)")
 
 TOKEN_SERVICE_TRANSPORT: httpx.AsyncBaseTransport | None = None
 """Optional ``httpx`` transport used for every token-service request. Test seam only."""
 
 
 def validate_token_service_url(url: str) -> str:
-    """Validate and normalise the base URL of the token service.
+    """Validate and normalise the token-service URL entered by the user.
+
+    Two forms are accepted: the complete client URL copied from the token service,
+    ``<base>/v1/schwab/apps/<app_id>`` (``app_id`` matching
+    ``[a-z0-9][a-z0-9-]{0,62}``), or the plain service base URL (legacy; the app
+    identifier then comes from the ``schwab_token_service_app_id`` setting). Any other
+    path containing ``/v1/schwab`` (e.g. one ending in ``/access-token``) is rejected.
 
     The URL must use ``https``; plain ``http`` is accepted only for
     cluster-internal hosts (``.svc`` / ``.svc.cluster.local``). User information,
     query and fragment are rejected. A trailing slash is removed.
 
     Args:
-        url: Base URL entered by the user.
+        url: URL entered by the user.
 
     Returns:
-        The URL without a trailing slash.
+        The URL without a trailing slash (including the app path, if given).
 
     Raises:
         ValueError: If any rule is violated. The message never contains the URL.
@@ -115,9 +123,48 @@ def validate_token_service_url(url: str) -> str:
         raise ValueError("schwab_token_service_url has an invalid host")
     if parts.scheme == "http" and not hostname.lower().endswith(SCHWAB_TOKEN_SERVICE_CLUSTER_HOST_SUFFIXES):
         raise ValueError("schwab_token_service_url must use https (http is only allowed for cluster-internal hosts)")
+    path = parts.path.rstrip("/")
+    if _SERVICE_PATH_RE.search(path) and not _APP_PATH_RE.fullmatch(path):
+        raise ValueError(
+            "schwab_token_service_url must be the client URL from the token service (<base>/v1/schwab/apps/<app_id>, "
+            "app_id in lowercase letters, digits and hyphens) or the plain service base URL"
+        )
     host = f"[{hostname}]" if ":" in hostname else hostname
     netloc = host if port is None else f"{host}:{port}"
-    return urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
+    return urlunsplit((parts.scheme, netloc, path, "", ""))
+
+
+def split_token_service_url(url: str) -> tuple[str, str | None]:
+    """Validate the URL and split it into the service base URL and the app identifier.
+
+    Args:
+        url: Either the complete client URL ``<base>/v1/schwab/apps/<app_id>`` or the plain base URL.
+
+    Returns:
+        ``(base_url, app_id)``; ``app_id`` is ``None`` when the URL carries no app path.
+
+    Raises:
+        ValueError: If :func:`validate_token_service_url` rejects the URL.
+    """
+    normalised = validate_token_service_url(url)
+    parts = urlsplit(normalised)
+    match = _APP_PATH_RE.fullmatch(parts.path)
+    if match is None:
+        return normalised, None
+    return urlunsplit((parts.scheme, parts.netloc, match["base"], "", "")), match["app_id"]
+
+
+def resolve_token_service_url(url: str) -> tuple[str, str]:
+    """Return ``(base_url, effective app_id)``: the app id from the URL wins over the setting.
+
+    Raises:
+        ValueError: If the URL is rejected or no app identifier results.
+    """
+    base_url, url_app_id = split_token_service_url(url)
+    app_id = (url_app_id or settings.schwab_token_service_app_id).strip()
+    if not app_id:
+        raise ValueError("app_id must not be empty")
+    return base_url, app_id
 
 
 def _is_valid_host(hostname: str) -> bool:
@@ -273,13 +320,16 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
 class SchwabTokenServiceClient:
     """Client of the token service for one Schwab app.
 
-    The base URL is validated with :func:`validate_token_service_url` on every
+    The URL is validated with :func:`validate_token_service_url` on every
     construction, so the URL rule is re-checked before any request is sent.
 
     Args:
-        base_url: Service base URL, e.g. ``https://tokens.example.com``.
+        base_url: The client URL from the token service, e.g.
+            ``https://tokens.example.com/v1/schwab/apps/default``, or the plain service
+            base URL, e.g. ``https://tokens.example.com``.
         api_key: The service API key (sent as a Bearer token).
-        app_id: Schwab app identifier at the service. Defaults to the setting.
+        app_id: Schwab app identifier at the service, used when the URL carries none.
+            Defaults to the setting. An app identifier in the URL always wins.
         timeout: Per-request timeout in seconds. Defaults to the setting.
         transport: Optional ``httpx`` transport, mainly for tests.
 
@@ -299,10 +349,11 @@ class SchwabTokenServiceClient:
         """Validate the arguments and create the HTTP client."""
         if not api_key.strip():
             raise ValueError("api_key must not be empty")
-        resolved_app_id = (app_id if app_id is not None else settings.schwab_token_service_app_id).strip()
+        service_base_url, url_app_id = split_token_service_url(base_url)
+        resolved_app_id = (url_app_id or (app_id if app_id is not None else settings.schwab_token_service_app_id)).strip()
         if not resolved_app_id:
             raise ValueError("app_id must not be empty")
-        self._base_url = validate_token_service_url(base_url)
+        self._base_url = service_base_url
         self._api_key = api_key.strip()
         self._app_id = resolved_app_id
         self._timeout = timeout if timeout is not None else settings.schwab_token_service_timeout_seconds
@@ -529,7 +580,7 @@ def to_domain_error(exc: TokenServiceError) -> ConfigurationError:
         suffix = f" Try again in {retry_after} seconds." if retry_after is not None else " Try again later."
         return UpstreamServiceUnavailableError(f"The token service rate-limited the token refresh.{suffix}", retry_after=retry_after)
     if isinstance(exc, RequestRejected):
-        return ConfigurationError("The token service rejected the request. Check the token-service URL and the app identifier setting.")
+        return ConfigurationError("The token service rejected the request. Check the token-service URL and its app identifier.")
     if isinstance(exc, UnexpectedAnswer):
         return ConfigurationError(f"The token service answered unexpectedly (HTTP {exc.status_code}). Check the token-service URL.")
     return UpstreamServiceUnavailableError("The token service is unavailable. Try again later.")
@@ -556,10 +607,21 @@ class _LockEntry:
 _KEY_LOCKS: dict[CacheKey, _LockEntry] = {}
 
 
-def cache_key(base_url: str, api_key: str, app_id: str | None = None) -> CacheKey:
-    """Return the cache key: URL, app identifier and SHA-256 digest of the API key."""
-    resolved_app_id = (app_id if app_id is not None else settings.schwab_token_service_app_id).strip()
-    return (base_url.strip().rstrip("/"), resolved_app_id, hashlib.sha256(api_key.strip().encode("utf-8")).hexdigest())
+def cache_key(base_url: str, api_key: str) -> CacheKey:
+    """Return the cache key: service base URL, effective app identifier and SHA-256 digest of the API key.
+
+    Raises:
+        ValueError: If the URL is rejected by :func:`validate_token_service_url`.
+    """
+    service_base_url, app_id = resolve_token_service_url(base_url)
+    return (service_base_url, app_id, hashlib.sha256(api_key.strip().encode("utf-8")).hexdigest())
+
+
+def _cache_key(base_url: str, api_key: str) -> CacheKey:
+    try:
+        return cache_key(base_url, api_key)
+    except ValueError as exc:
+        raise ConfigurationError(str(exc)) from exc
 
 
 def clear_token_cache() -> None:
@@ -640,7 +702,7 @@ async def get_access_token(base_url: str, api_key: str) -> AccessToken:
         BrokerReauthorizationRequiredError: If the service needs a new login.
         UpstreamServiceUnavailableError: If the service is unavailable and no usable token is cached.
     """
-    key = cache_key(base_url, api_key)
+    key = _cache_key(base_url, api_key)
     margin = settings.schwab_token_refresh_margin_seconds
     _prune()
     cached = _TOKEN_CACHE.get(key)
@@ -687,7 +749,7 @@ async def force_refresh_access_token(base_url: str, api_key: str, rejected: Acce
         BrokerReauthorizationRequiredError: If the service needs a new login.
         UpstreamServiceUnavailableError: On rate limiting or when the service is unavailable.
     """
-    key = cache_key(base_url, api_key)
+    key = _cache_key(base_url, api_key)
     client = _build_client(base_url, api_key)
     try:
         async with _key_lock(key):

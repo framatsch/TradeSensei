@@ -59,7 +59,7 @@ describe("BrokerAccountCreateModal Schwab token source", () => {
 
     fireEvent.click(screen.getByTestId("schwab-token-source-remote"));
 
-    expect(screen.getByLabelText("Token Service URL")).toBeInTheDocument();
+    expect(screen.getByLabelText("Token Service URL")).toHaveAccessibleDescription(/\/v1\/schwab\/apps\/<app_id>/);
     expect(screen.getByLabelText("Token Service API Key")).toBeInTheDocument();
     expect(screen.queryByLabelText("App Key")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("App Secret")).not.toBeInTheDocument();

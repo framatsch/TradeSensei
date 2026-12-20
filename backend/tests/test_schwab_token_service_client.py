@@ -108,6 +108,37 @@ async def test_app_id_comes_from_settings(monkeypatch: pytest.MonkeyPatch) -> No
     assert str(recorder.requests[0].url).endswith("/v1/schwab/apps/other-app/access-token")
 
 
+async def test_full_client_url_supplies_app_id_without_doubled_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(token_service.settings, "schwab_token_service_app_id", "setting-app")
+    recorder = _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body()))
+    async with SchwabTokenServiceClient(f"{URL}/base/v1/schwab/apps/url-app/", API_KEY) as client:
+        assert client.app_id == "url-app"
+        await client.fetch_access_token()
+        await client.force_refresh("2026-12-21T10:30:00Z")
+    assert [str(r.url) for r in recorder.requests] == [
+        f"{URL}/base/v1/schwab/apps/url-app/access-token",
+        f"{URL}/base/v1/schwab/apps/url-app/access-token/refresh",
+    ]
+
+
+async def test_app_not_allowed_names_app_id_from_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, lambda _r: _problem(403, "APP_NOT_ALLOWED"))
+    with pytest.raises(ConfigurationError, match="'url-app'"):
+        await get_access_token(f"{URL}/v1/schwab/apps/url-app", API_KEY)
+
+
+def test_cache_key_uses_base_url_and_effective_app_id() -> None:
+    assert token_service.cache_key(f"{URL}/v1/schwab/apps/default", API_KEY) == token_service.cache_key(URL, API_KEY)
+    assert token_service.cache_key(f"{URL}/v1/schwab/apps/other", API_KEY)[:2] == (URL, "other")
+
+
+async def test_invalid_service_path_is_a_configuration_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    recorder = _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body()))
+    with pytest.raises(ConfigurationError, match="schwab_token_service_url"):
+        await get_access_token(f"{URL}/v1/schwab/apps/default/access-token", API_KEY)
+    assert recorder.requests == []
+
+
 async def test_force_refresh_sends_rejected_expires_at_verbatim(monkeypatch: pytest.MonkeyPatch) -> None:
     recorder = _install(monkeypatch, lambda _r: httpx.Response(200, json=_token_body()))
     async with SchwabTokenServiceClient(URL, API_KEY) as client:

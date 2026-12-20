@@ -807,18 +807,18 @@ The token source is an account property, handled like the other broker credentia
 | Account property | Meaning |
 |---|---|
 | `schwab_token_source` | `local` (default) or `remote` |
-| `schwab_token_service_url` | Base URL of the token service. Required for `remote`. |
+| `schwab_token_service_url` | Client URL copied from the token service, `<base>/v1/schwab/apps/<app_id>`. The plain base URL is still accepted; the app identifier then comes from `SCHWAB_TOKEN_SERVICE_APP_ID`. Required for `remote`. |
 | `schwab_token_service_api_key` | API key of this client at the token service. Required for `remote`. |
 
 Three optional instance settings (environment variables) tune the client:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SCHWAB_TOKEN_SERVICE_APP_ID` | `default` | App identifier used in `/v1/schwab/apps/{app_id}/...` |
+| `SCHWAB_TOKEN_SERVICE_APP_ID` | `default` | App identifier used in `/v1/schwab/apps/{app_id}/...` when the account URL carries none. An app identifier in the URL wins. |
 | `SCHWAB_TOKEN_SERVICE_TIMEOUT_SECONDS` | `5` | Timeout of every token-service request |
 | `SCHWAB_TOKEN_REFRESH_MARGIN_SECONDS` | `120` | A cached token is renewed when fewer seconds remain. Must be below 300. |
 
-**URL rule.** `schwab_token_service_url` must use `https`. Plain `http` is accepted only for hosts ending in `.svc` or `.svc.cluster.local`. The URL must not contain user information, a query or a fragment. The rule is checked when the account is saved (HTTP 422) and before every request. The client does not follow redirects. There is no host allow-list; operators who expose an instance to untrusted users can restrict egress at the network level.
+**URL rule.** `schwab_token_service_url` must use `https`. Plain `http` is accepted only for hosts ending in `.svc` or `.svc.cluster.local`. The URL must not contain user information, a query or a fragment. Its path is either the plain base path or ends in `/v1/schwab/apps/<app_id>` (`app_id` matching `[a-z0-9][a-z0-9-]{0,62}`, trailing slash allowed); any other path containing `/v1/schwab` (for example one ending in `/access-token` or `/status`) is rejected. The rule is checked when the account is saved (HTTP 422) and before every request. The client does not follow redirects. There is no host allow-list; operators who expose an instance to untrusted users can restrict egress at the network level.
 
 **Behavior.** Tokens are kept in process memory only. A Schwab 401 triggers one forced refresh and one retry per sync or test. For remote accounts the local routes `authorize`, `complete` and `disconnect` answer HTTP 409 with `code` `SCHWAB_TOKEN_SOURCE_REMOTE`. A sync or connection test answers HTTP 409 with `code` `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED` when the token service needs a new Schwab login. Switching the source deletes nothing.
 

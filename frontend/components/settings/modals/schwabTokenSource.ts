@@ -17,13 +17,20 @@ export type SchwabTokenSource = "local" | "remote";
 
 export const SCHWAB_TOKEN_SOURCE_KEY = "schwab_token_source";
 
-export const SCHWAB_LOCAL_FIELDS: { key: string; label: string }[] = [
+/** A credential input; `hint` is shown below the field. */
+export type CredentialField = { key: string; label: string; hint?: string };
+
+export const SCHWAB_LOCAL_FIELDS: CredentialField[] = [
   { key: "schwab_app_key", label: "App Key" },
   { key: "schwab_app_secret", label: "App Secret" },
 ];
 
-export const SCHWAB_REMOTE_FIELDS: { key: string; label: string }[] = [
-  { key: "schwab_token_service_url", label: "Token Service URL" },
+export const SCHWAB_REMOTE_FIELDS: CredentialField[] = [
+  {
+    key: "schwab_token_service_url",
+    label: "Token Service URL",
+    hint: "Client URL copied from the token service, e.g. https://tokens.example.com/v1/schwab/apps/<app_id>",
+  },
   { key: "schwab_token_service_api_key", label: "Token Service API Key" },
 ];
 
@@ -32,7 +39,7 @@ export function parseSchwabTokenSource(value: string | undefined): SchwabTokenSo
   return value === "remote" ? "remote" : "local";
 }
 
-export function schwabFieldsFor(source: SchwabTokenSource): { key: string; label: string }[] {
+export function schwabFieldsFor(source: SchwabTokenSource): CredentialField[] {
   return source === "remote" ? SCHWAB_REMOTE_FIELDS : SCHWAB_LOCAL_FIELDS;
 }
 

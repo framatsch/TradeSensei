@@ -36,6 +36,7 @@ import {
   parseSchwabTokenSource,
   schwabCredentialPayload,
   schwabFieldsFor,
+  type CredentialField,
 } from "./schwabTokenSource";
 import { useClearAccountTrades } from "@/hooks/useAccounts";
 import { AccountClearTradesModal } from "../../accounts/AccountClearTradesModal";
@@ -56,7 +57,7 @@ const BROKER_TYPE_BADGES: Record<string, string> = {
   generic: "bg-secondary text-muted-foreground border border-border",
 };
 
-const CREDENTIAL_FIELDS: Record<Exclude<AccountType, "manual">, { key: string; label: string }[] | null> = {
+const CREDENTIAL_FIELDS: Record<Exclude<AccountType, "manual">, CredentialField[] | null> = {
   generic: null,
   snaptrade: [
     { key: "snaptrade_client_id", label: "Client ID" },
@@ -393,6 +394,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
                         placeholder={storedWriteOnlyKeys.includes(field.key) ? "stored" : ""}
                         className={`${INPUT_CLASS} pr-10`}
                         data-testid={`credential-${field.key}`}
+                        aria-describedby={field.hint ? `cred-${field.key}-hint` : undefined}
                       />
                       <button
                         type="button"
@@ -409,6 +411,11 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
                         {showCredentials[field.key] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
                     </div>
+                    {field.hint && (
+                      <p id={`cred-${field.key}-hint`} className="mt-1 text-xs text-muted-foreground break-all">
+                        {field.hint}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>

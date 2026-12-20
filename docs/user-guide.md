@@ -129,7 +129,7 @@ A Schwab account can get its access tokens in one of two ways:
 
 To use a token service:
 
-1. Get the service URL and an API key from whoever runs the token service. The API key is created there for Trade Sensei.
+1. Get the client URL (it ends in `/v1/schwab/apps/<app_id>`) and an API key from whoever runs the token service; copy the URL as shown there. The API key is created there for Trade Sensei.
 2. In **Settings**, open the Schwab account (or create one) and choose **Schwab token service** as the token source.
 3. Enter the **Token Service URL** and the **Token Service API Key**. The key uses the same show/hide control as the App Secret.
 4. Click **Test Connection**, save, then sync from the **Import** page.

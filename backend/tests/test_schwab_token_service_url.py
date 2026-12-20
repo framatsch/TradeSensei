@@ -4,7 +4,8 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
-from app.services.brokers.schwab.token_service import validate_token_service_url
+from app.services.brokers.schwab import token_service
+from app.services.brokers.schwab.token_service import resolve_token_service_url, split_token_service_url, validate_token_service_url
 
 
 @pytest.mark.parametrize(
@@ -15,6 +16,8 @@ from app.services.brokers.schwab.token_service import validate_token_service_url
         ("https://tokens.example.com:8443/base", "https://tokens.example.com:8443/base"),
         ("http://token-service.example.svc:8000", "http://token-service.example.svc:8000"),
         ("http://token-service.example.svc.cluster.local:8000", "http://token-service.example.svc.cluster.local:8000"),
+        ("https://tokens.example.com/v1/schwab/apps/default", "https://tokens.example.com/v1/schwab/apps/default"),
+        ("https://tokens.example.com/v1/schwab/apps/my-app-2/", "https://tokens.example.com/v1/schwab/apps/my-app-2"),
     ],
 )
 def test_validate_token_service_url_accepts(url: str, expected: str) -> None:
@@ -48,6 +51,18 @@ def test_validate_token_service_url_accepts(url: str, expected: str) -> None:
         "https://-tokens.example.com",
         "https://[::1%25eth0]",
         "https://\u202etokens.example.com",
+        "https://tokens.example.com/v1/schwab",
+        "https://tokens.example.com/v1/schwab/",
+        "https://tokens.example.com/v1/schwab/apps",
+        "https://tokens.example.com/v1/schwab/apps/",
+        "https://tokens.example.com/v1/schwab/apps/default/access-token",
+        "https://tokens.example.com/v1/schwab/apps/default/access-token/refresh",
+        "https://tokens.example.com/v1/schwab/apps/default/status",
+        "https://tokens.example.com/v1/schwab/apps/Default",
+        "https://tokens.example.com/v1/schwab/apps/-app",
+        "https://tokens.example.com/v1/schwab/apps/my_app",
+        "https://tokens.example.com/v1/schwab/apps/" + "a" * 64,
+        "https://tokens.example.com/v1/schwab/apps//default",
     ],
 )
 def test_validate_token_service_url_rejects(url: str) -> None:
@@ -58,6 +73,41 @@ def test_validate_token_service_url_rejects(url: str) -> None:
 def test_validate_returns_normalised_url_without_userinfo_query_fragment() -> None:
     assert validate_token_service_url("  https://Tokens.Example.com:8443/base/  ") == "https://tokens.example.com:8443/base"
     assert validate_token_service_url("https://[::1]:8443") == "https://[::1]:8443"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://tokens.example.com", ("https://tokens.example.com", None)),
+        ("https://tokens.example.com/", ("https://tokens.example.com", None)),
+        ("https://tokens.example.com:8443/base", ("https://tokens.example.com:8443/base", None)),
+        ("https://tokens.example.com/v1/schwab/apps/default", ("https://tokens.example.com", "default")),
+        ("https://tokens.example.com/v1/schwab/apps/default/", ("https://tokens.example.com", "default")),
+        ("  https://Tokens.Example.com:8443/base/v1/schwab/apps/app-1  ", ("https://tokens.example.com:8443/base", "app-1")),
+        ("http://token-service.ns.svc:8000/v1/schwab/apps/" + "a" * 63, ("http://token-service.ns.svc:8000", "a" * 63)),
+    ],
+)
+def test_split_token_service_url(url: str, expected: tuple[str, str | None]) -> None:
+    assert split_token_service_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://tokens.example.com/v1/schwab/apps/default/access-token",
+        "https://tokens.example.com/v1/schwab/status",
+        "http://tokens.example.com/v1/schwab/apps/x",
+    ],
+)
+def test_split_token_service_url_rejects(url: str) -> None:
+    with pytest.raises(ValueError, match="schwab_token_service_url"):
+        split_token_service_url(url)
+
+
+def test_resolve_prefers_app_id_from_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(token_service.settings, "schwab_token_service_app_id", "setting-app")
+    assert resolve_token_service_url("https://tokens.example.com/v1/schwab/apps/url-app") == ("https://tokens.example.com", "url-app")
+    assert resolve_token_service_url("https://tokens.example.com") == ("https://tokens.example.com", "setting-app")
 
 
 def test_validation_error_does_not_echo_url() -> None:
