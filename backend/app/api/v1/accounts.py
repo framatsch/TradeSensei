@@ -275,9 +275,14 @@ async def unlink_snaptrade_account(
         400: {"description": "Credential validation failed."},
         401: {"description": "Missing or invalid Bearer token."},
         404: {"description": "Account not found when account_id is provided."},
-        409: {"description": "SnapTrade brokerage authorization expired or disabled."},
+        409: {
+            "description": (
+                "SnapTrade brokerage authorization expired or disabled, or a Schwab account with token source 'remote' "
+                "needs re-authorization at the token service (`detail.code` `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED`)."
+            )
+        },
         422: {"description": "Request payload failed schema validation."},
-        503: {"description": "Upstream broker API is rate limiting or unavailable."},
+        503: {"description": "Upstream broker API or token service is rate limiting or unavailable."},
     },
 )
 async def test_connection(

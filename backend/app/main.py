@@ -22,6 +22,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -32,6 +33,7 @@ from app.core.config import settings
 from app.core.logging import configure_uvicorn_logging
 from app.core.migrations import run_migrations_on_startup
 from app.core.openapi import register_execution_format_components
+from app.core.validation_errors import validation_exception_handler
 from app.schemas.common import ResponseEnvelope
 
 
@@ -71,6 +73,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     register_execution_format_components(application)
+    application.add_exception_handler(RequestValidationError, validation_exception_handler)  # type: ignore[arg-type]  # Starlette handler signature is wider than the typed callback
 
     # ── CORS ──────────────────────────────────────────────────────────────────
     application.add_middleware(

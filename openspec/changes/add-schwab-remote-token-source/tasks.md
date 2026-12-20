@@ -34,11 +34,11 @@
 
 ## 5. API routes
 
-- [ ] 5.1 Map `SchwabTokenSourceRemoteError` to HTTP 409 with `detail = {"code", "message"}` in `start_schwab_authorization`, `complete_schwab_connection` and `disconnect_schwab` in `backend/app/api/v1/broker.py`, and document the 409 in the route `responses`
-- [ ] 5.2 Return HTTP 409 with the HTML failure page from `schwab_callback` when the resolved account is remote
-- [ ] 5.3 Document the 409 `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED` response on `POST /broker/sync/{account_id}` and on the test-connection route in `backend/app/api/v1/accounts.py`
-- [ ] 5.4 API tests for the four guarded routes (409 for the owner, 404 for another user) and for both status variants
-- [ ] 5.5 Regenerate `backend/openapi.json` and the frontend client in `frontend/lib/api/`
+- [x] 5.1 Map `SchwabTokenSourceRemoteError` to HTTP 409 with `detail = {"code", "message"}` in `start_schwab_authorization`, `complete_schwab_connection` and `disconnect_schwab` in `backend/app/api/v1/broker.py`, and document the 409 in the route `responses`
+- [x] 5.2 Return HTTP 409 with the HTML failure page from `schwab_callback` when the resolved account is remote
+- [x] 5.3 Document the 409 `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED` response on `POST /broker/sync/{account_id}` and on the test-connection route in `backend/app/api/v1/accounts.py`
+- [x] 5.4 API tests for the four guarded routes (409 for the owner, 404 for another user) and for both status variants
+- [x] 5.5 Regenerate `backend/openapi.json` and the frontend client in `frontend/lib/api/`
 
 ## 6. Frontend
 

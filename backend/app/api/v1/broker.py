@@ -35,6 +35,7 @@ from app.core.exceptions import (
     AccountNotFoundError,
     BrokerReauthorizationRequiredError,
     ConfigurationError,
+    SchwabTokenSourceRemoteError,
     UpstreamServiceUnavailableError,
 )
 from app.models.user import User
@@ -50,6 +51,15 @@ from app.services.broker_service import BrokerService
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/broker", tags=["broker"])
+
+_REMOTE_SOURCE_409 = {
+    "description": ("The account's token source is 'remote'; local OAuth actions are refused. `detail` is `{code: SCHWAB_TOKEN_SOURCE_REMOTE, message}`.")
+}
+
+
+def _remote_source_conflict(exc: SchwabTokenSourceRemoteError) -> HTTPException:
+    """Build the HTTP 409 for a local OAuth action on a remote-token-source account."""
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": exc.code, "message": str(exc)})
 
 
 def _get_service(
@@ -90,7 +100,13 @@ def _get_service_public(
         400: {"description": "Account type is MANUAL — no API sync supported."},
         401: {"description": "Missing or invalid Bearer token."},
         404: {"description": "Account not found (or owned by another user)."},
-        503: {"description": "Broker API temporarily unavailable; retry later."},
+        409: {
+            "description": (
+                "The broker connection must be re-authorized. For a Schwab account with token source 'remote' the "
+                "`detail.code` is `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED`: re-authorize at the token service, then retry."
+            )
+        },
+        503: {"description": "Broker API or token service temporarily unavailable; retry later."},
     },
 )
 async def sync_account(
@@ -181,6 +197,7 @@ async def sync_account(
         400: {"description": "Invalid Schwab OAuth configuration or missing account app credentials."},
         401: {"description": "Missing or invalid Bearer token."},
         404: {"description": "Account not found (or owned by another user)."},
+        409: _REMOTE_SOURCE_409,
     },
 )
 async def start_schwab_authorization(
@@ -192,6 +209,8 @@ async def start_schwab_authorization(
         authorization_url = await service.start_schwab_authorization(account_id=account_id, user_id=current_user.id)
     except AccountNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SchwabTokenSourceRemoteError as exc:
+        raise _remote_source_conflict(exc) from exc
     except ConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return ResponseEnvelope(data=SchwabAuthorizeResponse(authorization_url=authorization_url))
@@ -208,6 +227,7 @@ async def start_schwab_authorization(
         400: {"description": "Invalid redirect URL, state mismatch, or exchange failure."},
         401: {"description": "Missing or invalid Bearer token."},
         404: {"description": "Account not found (or owned by another user)."},
+        409: _REMOTE_SOURCE_409,
     },
 )
 async def complete_schwab_connection(
@@ -225,6 +245,8 @@ async def complete_schwab_connection(
         status_payload = await service.get_schwab_status(account_id=account_id, user_id=current_user.id)
     except AccountNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SchwabTokenSourceRemoteError as exc:
+        raise _remote_source_conflict(exc) from exc
     except ConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return ResponseEnvelope(data=status_payload)
@@ -242,6 +264,7 @@ async def complete_schwab_connection(
     response_class=HTMLResponse,
     responses={
         200: {"description": "HTML page instructing the user to close the tab."},
+        409: {"description": "The resolved account's token source is 'remote'; the code is not exchanged. HTML failure page."},
     },
 )
 async def schwab_callback(
@@ -261,6 +284,11 @@ async def schwab_callback(
             status_code=status.HTTP_200_OK,
             content="<h1>Authorization successful. You may close this tab.</h1>",
         )
+    except SchwabTokenSourceRemoteError:
+        return HTMLResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content="<h1>Authorization failed. This account gets its Schwab token from a token service, so a local login is not available.</h1>",
+        )
     except Exception:
         logger.exception("Schwab callback failed")
         return HTMLResponse(
@@ -272,7 +300,11 @@ async def schwab_callback(
 @router.get(
     "/schwab/status/{account_id}",
     summary="Get Schwab OAuth connection status",
-    description="Returns whether the Schwab account currently has stored OAuth access/refresh tokens.",
+    description=(
+        "Returns the Schwab connection status. For token source 'local' it reports whether OAuth access/refresh tokens are stored. "
+        "For token source 'remote' it queries the token service once and reports `token_service_state`, "
+        "`refresh_token_expires_at` and `days_remaining`; the response is HTTP 200 whatever the token service answers."
+    ),
     response_model=ResponseEnvelope[BrokerStatusResponse],
     status_code=status.HTTP_200_OK,
     responses={
@@ -303,6 +335,7 @@ async def get_schwab_status(
         200: {"description": "Schwab disconnected."},
         401: {"description": "Missing or invalid Bearer token."},
         404: {"description": "Account not found (or owned by another user)."},
+        409: _REMOTE_SOURCE_409,
     },
 )
 async def disconnect_schwab(
@@ -315,4 +348,6 @@ async def disconnect_schwab(
         status_payload = await service.get_schwab_status(account_id=account_id, user_id=current_user.id)
     except AccountNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SchwabTokenSourceRemoteError as exc:
+        raise _remote_source_conflict(exc) from exc
     return ResponseEnvelope(data=status_payload)
