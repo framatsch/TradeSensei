@@ -24,10 +24,15 @@ from app.core.constants import (
     ACCOUNT_NAME_MIN_LENGTH,
     ACCOUNT_NUMBER_MAX_LENGTH,
     GENERIC_ID_STRATEGY_KEY,
+    SCHWAB_TOKEN_SERVICE_URL_KEY,
+    SCHWAB_TOKEN_SOURCE_KEY,
+    SCHWAB_TOKEN_SOURCE_PROPERTY_KEYS,
+    SCHWAB_TOKEN_SOURCE_VALUES,
     SNAPTRADE_LINK_PROPERTY_KEYS,
 )
 from app.models.account import AccountType
 from app.schemas.snaptrade import SnapTradeLinkInfo
+from app.services.brokers.schwab.token_service import validate_token_service_url
 
 # ── Import/sync settings per account ─────────────────────────────────────────
 
@@ -84,6 +89,40 @@ class AccountSettings(BaseModel):
         if len(v) != 8 or not v.isdigit():
             raise ValueError("flex_custom_from_date must be in YYYYMMDD format.")
         return v
+
+
+def validate_token_source_properties(properties: dict[str, str] | None, account_type: AccountType | None) -> None:
+    """Validate the Schwab token-source properties of a create or update request.
+
+    Checks the ``schwab_token_source`` value, the token-service URL, that the three
+    keys are spelled exactly in lowercase, and that they are only used on Schwab
+    accounts. ``account_type`` is ``None`` for an update that keeps the stored type;
+    the service layer checks that case against the stored account.
+
+    Args:
+        properties: Property map of the request, or ``None``.
+        account_type: Account type of the request, if it is known.
+
+    Raises:
+        ValueError: If a rule is violated.
+    """
+    if not properties:
+        return
+    token_keys = {key.lower() for key in SCHWAB_TOKEN_SOURCE_PROPERTY_KEYS}
+    used = [key for key in properties if key.lower() in token_keys]
+    if not used:
+        return
+    for key in used:
+        if key not in SCHWAB_TOKEN_SOURCE_PROPERTY_KEYS:
+            raise ValueError(f"Property key '{key}' must be spelled in lowercase")
+    if account_type is not None and account_type != AccountType.SCHWAB:
+        raise ValueError("Token-source properties are only allowed for schwab accounts")
+    source = properties.get(SCHWAB_TOKEN_SOURCE_KEY)
+    if source is not None and source not in SCHWAB_TOKEN_SOURCE_VALUES:
+        raise ValueError(f"{SCHWAB_TOKEN_SOURCE_KEY} must be one of {sorted(SCHWAB_TOKEN_SOURCE_VALUES)}")
+    url = properties.get(SCHWAB_TOKEN_SERVICE_URL_KEY)
+    if url is not None:
+        validate_token_service_url(url)
 
 
 class AccountCreate(BaseModel):
@@ -158,6 +197,7 @@ class AccountCreate(BaseModel):
             raise ValueError("Credentials or system-owned properties are not allowed")
         if self.properties and SNAPTRADE_LINK_PROPERTY_KEYS & self.properties.keys():
             raise ValueError("SnapTrade link properties can only be set via the link endpoint")
+        validate_token_source_properties(self.properties, self.type)
         if self.type == AccountType.SNAPTRADE and self.account_number is not None:
             raise ValueError("SnapTrade accounts take their account number from the linked sub-account")
         if self.copy_credentials_from_account_id is not None:
@@ -230,6 +270,7 @@ class AccountUpdate(BaseModel):
             raise ValueError("Credentials or system-owned properties are not allowed")
         if self.properties and SNAPTRADE_LINK_PROPERTY_KEYS & self.properties.keys():
             raise ValueError("SnapTrade link properties can only be set via the link endpoint")
+        validate_token_source_properties(self.properties, self.type)
         return self
 
 

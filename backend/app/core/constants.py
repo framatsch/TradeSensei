@@ -210,6 +210,41 @@ SCHWAB_OAUTH_STATE: str = "SCHWAB_OAUTH_STATE"
 SCHWAB_OAUTH_STATE_ACCOUNT: str = "SCHWAB_OAUTH_STATE_ACCOUNT"
 """AccountProperty key storing encrypted state-to-account correlation payload."""
 
+# ─── Schwab token source (optional external token service) ────────────────────
+
+SCHWAB_TOKEN_SOURCE_KEY: str = "schwab_token_source"
+"""AccountProperty key selecting the Schwab token source (``local`` or ``remote``)."""
+
+SCHWAB_TOKEN_SERVICE_URL_KEY: str = "schwab_token_service_url"
+"""AccountProperty key holding the base URL of the Schwab token service."""
+
+SCHWAB_TOKEN_SERVICE_API_KEY_KEY: str = "schwab_token_service_api_key"  # noqa: S105  # property name, not a secret
+"""AccountProperty key holding the API key for the Schwab token service."""
+
+SCHWAB_TOKEN_SOURCE_LOCAL: str = "local"
+"""Token source value: locally stored OAuth tokens (default)."""
+
+SCHWAB_TOKEN_SOURCE_REMOTE_VALUE: str = "remote"
+"""Token source value: access tokens come from the token service."""
+
+SCHWAB_TOKEN_SOURCE_VALUES: frozenset[str] = frozenset({SCHWAB_TOKEN_SOURCE_LOCAL, SCHWAB_TOKEN_SOURCE_REMOTE_VALUE})
+"""Accepted values of ``schwab_token_source``."""
+
+SCHWAB_TOKEN_SOURCE_PROPERTY_KEYS: frozenset[str] = frozenset({SCHWAB_TOKEN_SOURCE_KEY, SCHWAB_TOKEN_SERVICE_URL_KEY, SCHWAB_TOKEN_SERVICE_API_KEY_KEY})
+"""All property keys that belong to the token-source feature."""
+
+SCHWAB_TOKEN_SOURCE_REMOTE: str = "SCHWAB_TOKEN_SOURCE_REMOTE"
+"""Error code: local OAuth actions are not available for a remote-token-source account."""
+
+SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED: str = "SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED"
+"""Error code: the token service has no usable Schwab login and must be re-authorized there."""
+
+SCHWAB_TOKEN_SERVICE_MIN_LIFETIME_SECONDS: int = 300
+"""Minimum remaining lifetime the token service guarantees for every access token."""
+
+SCHWAB_TOKEN_SERVICE_CLUSTER_HOST_SUFFIXES: tuple[str, ...] = (".svc", ".svc.cluster.local")
+"""Host suffixes for which plain ``http`` is accepted (cluster-internal)."""
+
 # ─── Playbook field sizes ─────────────────────────────────────────────────────
 
 PLAYBOOK_NAME_MIN_LENGTH: int = 1

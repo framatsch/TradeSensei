@@ -25,6 +25,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.constants import (
     GENERIC_ID_STRATEGY_KEY,
     HIDDEN_CREDENTIAL_PROPERTY_KEYS,
+    SCHWAB_TOKEN_SERVICE_API_KEY_KEY,
+    SCHWAB_TOKEN_SERVICE_URL_KEY,
+    SCHWAB_TOKEN_SOURCE_KEY,
+    SCHWAB_TOKEN_SOURCE_PROPERTY_KEYS,
+    SCHWAB_TOKEN_SOURCE_REMOTE_VALUE,
     SNAPTRADE_ACCOUNT_ID_KEY,
     SNAPTRADE_AUTHORIZATION_ID_KEY,
     SNAPTRADE_BOUND_ACCOUNT_ID_KEY,
@@ -53,6 +58,7 @@ from app.schemas.common import CursorPage
 from app.schemas.imports import ClearTradesResult
 from app.schemas.snaptrade import SnapTradeLinkInfo
 from app.services.audit_service import AuditEventService, generate_request_id
+from app.services.brokers.schwab.token_service import validate_token_service_url
 from app.utils.encryption import decrypt_token, encrypt_token
 
 
@@ -67,6 +73,49 @@ def read_property(account: Account, key: str) -> str | None:
             return None
         return value if value.strip() else None
     return None
+
+
+def _check_token_source(
+    account_type: AccountType,
+    requested: dict[str, str] | None,
+    stored: Account | None,
+) -> None:
+    """Enforce the Schwab token-source rules on the resulting account properties.
+
+    Token-source properties are only valid on Schwab accounts. When the resulting
+    token source is ``remote``, a non-blank URL and API key must come from the
+    request or from the stored properties, and a stored URL is validated again.
+
+    Args:
+        account_type: Account type after the request is applied.
+        requested: Properties of the create/update request.
+        stored: The stored account for an update, ``None`` on create.
+
+    Raises:
+        ConfigurationError: If a rule is violated.
+    """
+    requested = requested or {}
+    if account_type != AccountType.SCHWAB:
+        if SCHWAB_TOKEN_SOURCE_PROPERTY_KEYS & requested.keys():
+            raise ConfigurationError("Token-source properties are only allowed for schwab accounts.")
+        return
+
+    def resulting(key: str) -> str | None:
+        if key in requested:
+            return requested[key].strip() or None
+        return read_property(stored, key) if stored is not None else None
+
+    if resulting(SCHWAB_TOKEN_SOURCE_KEY) != SCHWAB_TOKEN_SOURCE_REMOTE_VALUE:
+        return
+    url = resulting(SCHWAB_TOKEN_SERVICE_URL_KEY)
+    if url is None:
+        raise ConfigurationError(f"{SCHWAB_TOKEN_SERVICE_URL_KEY} is required when schwab_token_source is remote.")
+    if resulting(SCHWAB_TOKEN_SERVICE_API_KEY_KEY) is None:
+        raise ConfigurationError(f"{SCHWAB_TOKEN_SERVICE_API_KEY_KEY} is required when schwab_token_source is remote.")
+    try:
+        validate_token_service_url(url)
+    except ValueError as exc:
+        raise ConfigurationError(str(exc)) from exc
 
 
 def _snaptrade_link(account: Account) -> SnapTradeLinkInfo | None:
@@ -247,6 +296,7 @@ class AccountService:
             A :class:`~app.schemas.account.AccountRead` DTO for the
             newly created account.
         """
+        _check_token_source(data.type, data.properties, None)
         properties = data.properties
         if data.copy_credentials_from_account_id is not None:
             properties = await self._copy_snaptrade_credentials(data.copy_credentials_from_account_id, user_id)
@@ -329,6 +379,7 @@ class AccountService:
             raise ConfigurationError("The account type cannot be changed to or from snaptrade.")
         if target_type == AccountType.SNAPTRADE and data.account_number is not None:
             raise ConfigurationError("SnapTrade accounts take their account number from the linked sub-account.")
+        _check_token_source(target_type, data.properties, account)
         properties_update = {key: value for key, value in (data.properties or {}).items() if key not in WRITE_ONLY_PROPERTY_KEYS or value.strip() != ""}
         updated = await self._repo.update(account, data)
         if properties_update:

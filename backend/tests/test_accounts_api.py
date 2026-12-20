@@ -1033,3 +1033,143 @@ class TestAccountIsolation:
         items = resp.json()["data"]["items"]
         assert len(items) == 1
         assert items[0]["name"] == "Gamma's Account"
+
+
+_REMOTE_PROPS = {
+    "schwab_token_source": "remote",
+    "schwab_token_service_url": "https://tokens.example.com",
+    "schwab_token_service_api_key": "fake-service-key",
+}
+
+
+class TestSchwabTokenSourceProperties:
+    """Validation and read-back of the Schwab token-source account properties."""
+
+    async def _setup(self, client: AsyncClient, username: str) -> tuple[str, str]:
+        token = await _register_and_get_token(client, username=username, email=f"{username}@example.com")
+        portfolio_id = await _create_portfolio(client, token, name=f"{username} portfolio")
+        return token, portfolio_id
+
+    async def _create_schwab(self, client: AsyncClient, token: str, portfolio_id: str, properties: dict[str, str] | None = None) -> str:
+        resp = await client.post(
+            _accounts_url(portfolio_id),
+            json={"name": "Schwab", "type": "schwab", "properties": properties},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 201, resp.text
+        return str(resp.json()["data"]["id"])
+
+    @pytest.mark.integration
+    async def test_create_remote_account_and_read_back_credentials(self, client: AsyncClient) -> None:
+        token, portfolio_id = await self._setup(client, "tsrc_create")
+        account_id = await self._create_schwab(client, token, portfolio_id, _REMOTE_PROPS)
+
+        resp = await client.get(f"{_accounts_url(portfolio_id)}/{account_id}/credentials", headers=_auth(token))
+        assert resp.status_code == 200, resp.text
+        data = resp.json()["data"]
+        assert data["properties"] == _REMOTE_PROPS
+        assert data["stored_write_only_keys"] == []
+
+    @pytest.mark.integration
+    async def test_credentials_of_other_users_account_is_404(self, client: AsyncClient) -> None:
+        token, portfolio_id = await self._setup(client, "tsrc_owner")
+        account_id = await self._create_schwab(client, token, portfolio_id, _REMOTE_PROPS)
+        other_token, other_portfolio_id = await self._setup(client, "tsrc_other")
+
+        resp = await client.get(f"{_accounts_url(other_portfolio_id)}/{account_id}/credentials", headers=_auth(other_token))
+        assert resp.status_code == 404
+        assert "tokens.example.com" not in resp.text
+        assert "fake-service-key" not in resp.text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"schwab_token_source": "hybrid"},
+            {"schwab_token_service_url": "http://tokens.example.com"},
+            {"schwab_token_service_url": "https://user:secret@tokens.example.com"},
+            {"schwab_token_service_url": "https://tokens.example.com/?x=1"},
+            {"schwab_token_service_url": "https://tokens.example.com/#frag"},
+        ],
+    )
+    async def test_create_rejects_invalid_values(self, client: AsyncClient, override: dict[str, str]) -> None:
+        token, portfolio_id = await self._setup(client, f"tsrc_inv_{abs(hash(str(override))) % 10**8}")
+        resp = await client.post(
+            _accounts_url(portfolio_id),
+            json={"name": "Schwab", "type": "schwab", "properties": {**_REMOTE_PROPS, **override}},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 422, resp.text
+
+    @pytest.mark.integration
+    async def test_update_rejects_other_casing(self, client: AsyncClient) -> None:
+        token, portfolio_id = await self._setup(client, "tsrc_case")
+        account_id = await self._create_schwab(client, token, portfolio_id)
+        resp = await client.patch(
+            f"{_accounts_url(portfolio_id)}/{account_id}",
+            json={"properties": {"SCHWAB_TOKEN_SERVICE_URL": "https://tokens.example.com"}},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 422, resp.text
+
+    @pytest.mark.integration
+    @pytest.mark.parametrize("missing", ["schwab_token_service_url", "schwab_token_service_api_key"])
+    async def test_create_remote_requires_url_and_key(self, client: AsyncClient, missing: str) -> None:
+        token, portfolio_id = await self._setup(client, f"tsrc_miss_{missing[-7:]}")
+        props = {k: v for k, v in _REMOTE_PROPS.items() if k != missing}
+        resp = await client.post(
+            _accounts_url(portfolio_id),
+            json={"name": "Schwab", "type": "schwab", "properties": props},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 422, resp.text
+        assert missing in resp.text
+
+    @pytest.mark.integration
+    async def test_update_to_remote_uses_stored_values_and_requires_missing(self, client: AsyncClient) -> None:
+        token, portfolio_id = await self._setup(client, "tsrc_upd")
+        account_id = await self._create_schwab(
+            client,
+            token,
+            portfolio_id,
+            {"schwab_token_service_url": "https://tokens.example.com", "schwab_token_service_api_key": "fake-service-key"},
+        )
+        url = f"{_accounts_url(portfolio_id)}/{account_id}"
+        ok = await client.patch(url, json={"properties": {"schwab_token_source": "remote"}}, headers=_auth(token))
+        assert ok.status_code == 200, ok.text
+
+        blank = await client.patch(url, json={"properties": {"schwab_token_service_api_key": " "}}, headers=_auth(token))
+        assert blank.status_code == 422, blank.text
+
+    @pytest.mark.integration
+    async def test_update_to_remote_without_stored_values_is_rejected(self, client: AsyncClient) -> None:
+        token, portfolio_id = await self._setup(client, "tsrc_upd_miss")
+        account_id = await self._create_schwab(client, token, portfolio_id)
+        resp = await client.patch(
+            f"{_accounts_url(portfolio_id)}/{account_id}",
+            json={"properties": {"schwab_token_source": "remote"}},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 422, resp.text
+        assert "schwab_token_service_url" in resp.text
+
+    @pytest.mark.integration
+    async def test_non_schwab_account_types_are_rejected(self, client: AsyncClient) -> None:
+        token, portfolio_id = await self._setup(client, "tsrc_type")
+        created = await client.post(
+            _accounts_url(portfolio_id),
+            json={"name": "IBKR", "type": "ibkr", "properties": {"schwab_token_source": "local"}},
+            headers=_auth(token),
+        )
+        assert created.status_code == 422, created.text
+
+        ibkr = await client.post(_accounts_url(portfolio_id), json={"name": "IBKR", "type": "ibkr"}, headers=_auth(token))
+        assert ibkr.status_code == 201, ibkr.text
+        account_id = ibkr.json()["data"]["id"]
+        url = f"{_accounts_url(portfolio_id)}/{account_id}"
+        by_stored_type = await client.patch(url, json={"properties": {"schwab_token_source": "local"}}, headers=_auth(token))
+        assert by_stored_type.status_code == 422, by_stored_type.text
+        by_new_type = await client.patch(
+            url, json={"type": "manual", "properties": {"schwab_token_service_url": "https://tokens.example.com"}}, headers=_auth(token)
+        )
+        assert by_new_type.status_code == 422, by_new_type.text

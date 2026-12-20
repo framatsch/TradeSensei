@@ -18,6 +18,8 @@ from typing import Any
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.constants import SCHWAB_TOKEN_SERVICE_MIN_LIFETIME_SECONDS
+
 
 class Settings(BaseSettings):
     MCP_ENABLED: bool = False
@@ -175,6 +177,22 @@ class Settings(BaseSettings):
         if normalized not in allowed:
             raise ValueError(f"schwab_oauth_mode must be one of {allowed}, got {value!r}")
         return normalized
+
+    # Optional external Schwab token service (per-account ``remote`` token source)
+    schwab_token_service_app_id: str = "default"
+    """App identifier sent to the token service in ``/v1/schwab/apps/{app_id}/...``."""
+    schwab_token_service_timeout_seconds: float = 5.0
+    """Timeout in seconds for every token-service request."""
+    schwab_token_refresh_margin_seconds: int = 120
+    """A cached token is renewed once fewer than this many seconds remain until ``expires_at``."""
+
+    @field_validator("schwab_token_refresh_margin_seconds")
+    @classmethod
+    def validate_schwab_token_refresh_margin(cls, value: int) -> int:
+        """Reject margins that reach the token service's guaranteed minimum lifetime."""
+        if value < 0 or value >= SCHWAB_TOKEN_SERVICE_MIN_LIFETIME_SECONDS:
+            raise ValueError(f"schwab_token_refresh_margin_seconds must be between 0 and {SCHWAB_TOKEN_SERVICE_MIN_LIFETIME_SECONDS - 1}, got {value}")
+        return value
 
     # Market Data Hub
     market_data_hub_url: str | None = None

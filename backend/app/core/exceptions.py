@@ -13,6 +13,8 @@
 
 """Domain-level exceptions for the Trade Sensei application."""
 
+from app.core.constants import SCHWAB_TOKEN_SOURCE_REMOTE
+
 
 class TradeNotFoundError(Exception):
     """Raised when a trade cannot be found by its identifier."""
@@ -158,6 +160,18 @@ class BrokerReauthorizationRequiredError(ConfigurationError):
         super().__init__(message)
         self.code = code
         self.authorization_id = authorization_id
+
+
+class SchwabTokenSourceRemoteError(ConfigurationError):
+    """Raised when a local Schwab OAuth action is requested for a remote-token-source account.
+
+    Attributes:
+        code: Stable machine-readable code (``SCHWAB_TOKEN_SOURCE_REMOTE``).
+    """
+
+    def __init__(self, message: str, *, code: str = SCHWAB_TOKEN_SOURCE_REMOTE) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class UpstreamServiceUnavailableError(ConfigurationError):
