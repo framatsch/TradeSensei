@@ -945,7 +945,7 @@ from collections.abc import Callable, Iterator  # noqa: E402
 
 import httpx  # noqa: E402
 
-from app.core.exceptions import BrokerReauthorizationRequiredError, SchwabTokenSourceRemoteError  # noqa: E402
+from app.core.exceptions import BrokerReauthorizationRequiredError, SchwabRequestRejectedError, SchwabTokenSourceRemoteError  # noqa: E402
 from app.repositories.account_repository import AccountRepository  # noqa: E402
 from app.services.brokers.schwab import token_service  # noqa: E402
 
@@ -1222,12 +1222,89 @@ class TestSchwabRemoteTokenSourceConnectionTest:
             await SchwabConnection().test(provided, None, AsyncMock())
 
     @pytest.mark.unit
-    async def test_401_forced_refresh_then_success(self, token_svc: Any) -> None:
-        service = token_svc([httpx.Response(200, json=_ts_token("a")), httpx.Response(200, json=_ts_token("b"))])
-        with _numbers_patch([_schwab_401(), _ACCOUNTS]) as numbers:
+    async def test_401_is_reported_as_schwab_rejection_without_forced_refresh(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token("a"))])
+        with _numbers_patch([_schwab_401()]) as numbers, pytest.raises(SchwabRequestRejectedError) as caught:
             await SchwabConnection().test({}, _remote_account(), AsyncMock())
-        assert numbers.await_count == 2
-        assert [r.method for r in service.requests] == ["GET", "POST"]
+        assert numbers.await_count == 1
+        assert [r.method for r in service.requests] == ["GET"]
+        assert (caught.value.status_code, caught.value.app_id, caught.value.source) == (401, "default", "remote")
+        assert caught.value.code == "SCHWAB_REQUEST_REJECTED"
+        message = str(caught.value)
+        assert "Schwab rejected the request (HTTP 401)" in message
+        assert "Accounts and Trading" in message
+        assert "expired" not in message.lower()
+
+    @pytest.mark.unit
+    async def test_403_is_reported_with_app_id_from_client_url(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        request = httpx.Request("GET", "https://api.schwabapi.test/accounts")
+        forbidden = httpx.HTTPStatusError("403", request=request, response=httpx.Response(403, request=request))
+        provided = {
+            "schwab_token_source": "remote",
+            "schwab_token_service_url": f"{_TS_URL}/v1/schwab/apps/order-hub",
+            "schwab_token_service_api_key": "typed-key",
+        }
+        with _numbers_patch([forbidden]), pytest.raises(SchwabRequestRejectedError) as caught:
+            await SchwabConnection().test(provided, None, AsyncMock())
+        assert (caught.value.status_code, caught.value.app_id) == (403, "order-hub")
+        assert "HTTP 403" in str(caught.value)
+        assert len(service.requests) == 1
+
+    @pytest.mark.unit
+    async def test_rejection_reuses_cached_token_and_never_refreshes(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        with _numbers_patch([_schwab_401(), _schwab_401()]):
+            for _ in range(2):
+                with pytest.raises(SchwabRequestRejectedError):
+                    await SchwabConnection().test({}, _remote_account(), AsyncMock())
+        assert [r.method for r in service.requests] == ["GET"]
+
+    @pytest.mark.unit
+    async def test_rejection_changes_nothing_on_the_account(self, token_svc: Any) -> None:
+        token_svc([httpx.Response(200, json=_ts_token())])
+        session = _new_session()
+        account = _remote_account()
+        before = [(p.key, p.value) for p in account.properties]
+        with _numbers_patch([_schwab_401()]), pytest.raises(SchwabRequestRejectedError):
+            await SchwabConnection().test({}, account, session)
+        assert [(p.key, p.value) for p in account.properties] == before
+        session.add.assert_not_called()
+        session.commit.assert_not_awaited()
+        session.flush.assert_not_awaited()
+
+    @pytest.mark.unit
+    async def test_other_http_status_is_wrapped_not_rejection(self, token_svc: Any) -> None:
+        token_svc([httpx.Response(200, json=_ts_token())])
+        request = httpx.Request("GET", "https://api.schwabapi.test/accounts")
+        server_error = httpx.HTTPStatusError("500", request=request, response=httpx.Response(500, request=request))
+        with _numbers_patch([server_error]), pytest.raises(ConfigurationError, match="connection test failed") as caught:
+            await SchwabConnection().test({}, _remote_account(), AsyncMock())
+        assert not isinstance(caught.value, SchwabRequestRejectedError)
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [
+            (_ts_problem(401, "INVALID_SERVICE_KEY"), "API key was rejected"),
+            (_ts_problem(403, "SERVICE_KEY_DISABLED"), "API key is disabled"),
+            (_ts_problem(403, "APP_NOT_ALLOWED"), "not allowed to use the app"),
+        ],
+    )
+    async def test_token_service_rejections_are_not_reported_as_schwab_rejection(self, token_svc: Any, response: httpx.Response, expected: str) -> None:
+        token_svc([response])
+        with _numbers_patch(lambda **_k: pytest.fail("Schwab must not be called")), pytest.raises(ConfigurationError, match=expected) as caught:
+            await SchwabConnection().test({}, _remote_account(), AsyncMock())
+        assert not isinstance(caught.value, SchwabRequestRejectedError)
+
+    @pytest.mark.unit
+    async def test_token_service_unreachable_is_503_error(self, token_svc: Any) -> None:
+        def unreachable(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("refused", request=request)
+
+        token_svc(unreachable)
+        with _numbers_patch(lambda **_k: pytest.fail("Schwab must not be called")), pytest.raises(UpstreamServiceUnavailableError, match="unavailable"):
+            await SchwabConnection().test({}, _remote_account(), AsyncMock())
 
     @pytest.mark.unit
     async def test_other_failure_is_wrapped(self, token_svc: Any) -> None:

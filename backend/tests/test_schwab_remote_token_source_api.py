@@ -230,6 +230,28 @@ class TestSyncAndTestConnectionRoutes:
         assert response.status_code == 409, response.text
         assert response.json()["detail"]["code"] == "SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED"
 
+    async def test_test_connection_schwab_401_is_400_with_details_and_no_forced_refresh(
+        self, client: AsyncClient, token_svc: Callable[..., list[httpx.Request]]
+    ) -> None:
+        seen = token_svc(lambda _r: httpx.Response(200, json={"access_token": "ts-a", "token_type": "Bearer", "expires_at": _iso(1800)}))
+        token = await _register(client, "rts_tc_rej")
+        portfolio_id, account_id = await _create_account(client, token, _REMOTE_PROPS)
+        request = httpx.Request("GET", "https://api.schwabapi.test/accounts")
+        rejected = httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+        with patch("app.services.brokers.schwab.adapter.SchwabClient.get_account_numbers", new=AsyncMock(side_effect=rejected)) as numbers:
+            response = await client.post(
+                f"/api/v1/portfolios/{portfolio_id}/accounts/test-connection",
+                json={"type": "schwab", "account_id": account_id, "properties": {}},
+                headers=_auth(token),
+            )
+        assert response.status_code == 400, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "SCHWAB_REQUEST_REJECTED"
+        assert (detail["status_code"], detail["app_id"], detail["source"]) == (401, "default", "remote")
+        assert "Schwab rejected the request (HTTP 401)" in detail["message"]
+        assert numbers.await_count == 1
+        assert [r.method for r in seen] == ["GET"]
+
     async def test_test_connection_with_disallowed_url_is_400_without_request(self, client: AsyncClient, token_svc: Callable[..., list[httpx.Request]]) -> None:
         seen = token_svc(lambda _r: pytest.fail("no request expected"))
         token = await _register(client, "rts_tc_url")

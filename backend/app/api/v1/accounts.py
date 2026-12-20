@@ -30,6 +30,7 @@ from app.core.exceptions import (
     AccountNotFoundError,
     BrokerReauthorizationRequiredError,
     ConfigurationError,
+    SchwabRequestRejectedError,
     UpstreamServiceUnavailableError,
 )
 from app.models.user import User
@@ -272,7 +273,12 @@ async def unlink_snaptrade_account(
     response_description="Credential validation result wrapped in a response envelope.",
     responses={
         200: {"description": "Connection test succeeded."},
-        400: {"description": "Credential validation failed."},
+        400: {
+            "description": (
+                "Credential validation failed. When Schwab rejects the call made with a token-service token "
+                "(HTTP 401/403), `detail` is `{code: SCHWAB_REQUEST_REJECTED, message, status_code, app_id, source}`."
+            )
+        },
         401: {"description": "Missing or invalid Bearer token."},
         404: {"description": "Account not found when account_id is provided."},
         409: {
@@ -307,6 +313,11 @@ async def test_connection(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": exc.code, "message": str(exc), "authorization_id": exc.authorization_id},
+        ) from exc
+    except SchwabRequestRejectedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": exc.code, "message": str(exc), "status_code": exc.status_code, "app_id": exc.app_id, "source": exc.source},
         ) from exc
     except ConfigurationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

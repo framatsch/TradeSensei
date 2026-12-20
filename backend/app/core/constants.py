@@ -239,6 +239,9 @@ SCHWAB_TOKEN_SOURCE_REMOTE: str = "SCHWAB_TOKEN_SOURCE_REMOTE"
 SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED: str = "SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED"
 """Error code: the token service has no usable Schwab login and must be re-authorized there."""
 
+SCHWAB_REQUEST_REJECTED: str = "SCHWAB_REQUEST_REJECTED"
+"""Error code: Schwab refused a connection test made with the token-service access token (HTTP 401/403)."""
+
 SCHWAB_TOKEN_SERVICE_MIN_LIFETIME_SECONDS: int = 300
 """Minimum remaining lifetime the token service guarantees for every access token."""
 

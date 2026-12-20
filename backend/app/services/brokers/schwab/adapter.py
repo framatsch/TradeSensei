@@ -17,10 +17,11 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import SCHWAB_TOKEN_SOURCE_REMOTE_VALUE
-from app.core.exceptions import ConfigurationError, ImportAccountMismatchError, ImportParseError
+from app.core.exceptions import ConfigurationError, ImportAccountMismatchError, ImportParseError, SchwabRequestRejectedError
 from app.models.account import Account, AccountType
 from app.services.audit_service import AuditEventService, generate_request_id
 from app.services.brokers.contracts import (
@@ -39,8 +40,10 @@ from app.services.brokers.schwab.oauth import (
     SCHWAB_REFRESH_TOKEN_KEYS,
     SchwabOAuth,
     SchwabTokenSession,
+    resolve_token_service_settings,
     token_source_of,
 )
+from app.services.brokers.schwab.token_service import resolve_token_service_url
 from app.utils.parsers.schwab_json import SchwabJSONParser, decode_schwab_wrapped_payload
 from app.utils.schwab_account_resolution import resolve_schwab_account_entry
 from app.utils.schwab_client import SchwabClient
@@ -217,7 +220,8 @@ class SchwabConnection:
         """Probe the Trader API with the stored (refreshed if needed) or token-service token.
 
         For a remote token source the token-service URL and API key are taken from
-        ``provided`` first and from the account second; nothing is stored.
+        ``provided`` first and from the account second; nothing is stored. The remote
+        probe uses the current token once, without a forced refresh or a retry.
         """
         if token_source_of(account, provided) == SCHWAB_TOKEN_SOURCE_REMOTE_VALUE:
             await self._test_remote(provided, account, session)
@@ -240,14 +244,45 @@ class SchwabConnection:
 
     @staticmethod
     async def _test_remote(provided: dict[str, str], account: Account | None, session: AsyncSession) -> None:
-        tokens = SchwabTokenSession(SchwabOAuth(session), account, provided)
+        """Probe Schwab once with the token service's current token.
+
+        Unlike the sync path there is no forced refresh and no retry: a manual test must
+        not consume the token service's refresh budget, and a rejection by Schwab is
+        reported as such instead of as an expired login. Nothing is stored or changed.
+        """
+        token = await SchwabOAuth(session).get_remote_token(account, provided)
         client = SchwabClient()
         try:
-            await tokens.call(lambda token: client.get_account_numbers(access_token=token))
-        except ConfigurationError:
-            raise
+            await client.get_account_numbers(access_token=token.access_token)
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response is not None else None
+            if status_code is not None and status_code in _SCHWAB_REJECTED_STATUSES:
+                raise SchwabRequestRejectedError(
+                    _SCHWAB_REJECTED_MESSAGE.format(status_code=status_code),
+                    status_code=status_code,
+                    app_id=_token_service_app_id(account, provided),
+                    source=SCHWAB_TOKEN_SOURCE_REMOTE_VALUE,
+                ) from None
+            raise ConfigurationError(f"Schwab connection test failed: {exc}") from exc
         except Exception as exc:
             raise ConfigurationError(f"Schwab connection test failed: {exc}") from exc
+
+
+_SCHWAB_REJECTED_STATUSES: frozenset[int] = frozenset({401, 403})
+_SCHWAB_REJECTED_MESSAGE = (
+    "Schwab rejected the request (HTTP {status_code}) with the token from the token service: the Schwab app may not be "
+    "subscribed to the needed API product (Accounts and Trading), or the token was revoked. Use 'Test connection' in the "
+    "token service to check each API product."
+)
+
+
+def _token_service_app_id(account: Account | None, provided: dict[str, str]) -> str | None:
+    """Return the effective token-service app identifier, or ``None`` if it cannot be resolved."""
+    try:
+        url, _ = resolve_token_service_settings(account, provided)
+        return resolve_token_service_url(url)[1]
+    except (ConfigurationError, ValueError):
+        return None
 
 
 SCHWAB_ADAPTER = BrokerAdapter(

@@ -13,7 +13,7 @@
 
 """Domain-level exceptions for the Trade Sensei application."""
 
-from app.core.constants import SCHWAB_TOKEN_SOURCE_REMOTE
+from app.core.constants import SCHWAB_REQUEST_REJECTED, SCHWAB_TOKEN_SOURCE_REMOTE
 
 
 class TradeNotFoundError(Exception):
@@ -172,6 +172,35 @@ class SchwabTokenSourceRemoteError(ConfigurationError):
     def __init__(self, message: str, *, code: str = SCHWAB_TOKEN_SOURCE_REMOTE) -> None:
         super().__init__(message)
         self.code = code
+
+
+class SchwabRequestRejectedError(ConfigurationError):
+    """Raised when Schwab refuses a connection test made with a token-service access token.
+
+    The token service delivered a token, so the token source works; Schwab answered
+    HTTP 401/403 to the API call itself.
+
+    Attributes:
+        code: Stable machine-readable code (``SCHWAB_REQUEST_REJECTED``).
+        status_code: HTTP status Schwab answered with.
+        app_id: Token-service app identifier the token came from, if known.
+        source: Token source of the account (``remote``).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int,
+        app_id: str | None,
+        source: str,
+        code: str = SCHWAB_REQUEST_REJECTED,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+        self.app_id = app_id
+        self.source = source
 
 
 class UpstreamServiceUnavailableError(ConfigurationError):

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- [backend] Schwab connection test with token source `remote`: the test now calls Schwab once with the token service's current token, without a forced refresh or a retry, so a manual test no longer uses up the token service's refresh budget (HTTP 429 `REFRESH_RATE_LIMITED`). The test still changes nothing on the account. When Schwab answers HTTP 401/403, the response is HTTP 400 with `detail={code: "SCHWAB_REQUEST_REJECTED", message, status_code, app_id, source}` and says that Schwab rejected the request with the token-service token (for example because the Schwab app is not subscribed to Accounts and Trading) instead of reporting an expired login. Token-service errors keep their own messages. Sync keeps its one forced refresh after a 401.
+
 ## [1.26.0] - 2026-12-20
 
 ### Changed

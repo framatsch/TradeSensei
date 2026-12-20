@@ -139,7 +139,7 @@ def _same_url(stored: str, validated: str) -> bool:
 
 
 class SchwabTokenSession:
-    """Supplies the access token for one sync or connection test and handles a Schwab 401.
+    """Supplies the access token for one sync and handles a Schwab 401.
 
     For a ``local`` account the token comes from
     :meth:`SchwabOAuth.get_valid_access_token` and every error propagates unchanged.
