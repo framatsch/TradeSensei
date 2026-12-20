@@ -17,10 +17,12 @@ from app.services.brokers.schwab.token_service import (
     InvalidTokenServiceResponse,
     ReauthRequired,
     RefreshRateLimited,
+    RequestRejected,
     SchwabTokenServiceClient,
     ServiceKeyDisabled,
     TokenServiceError,
     TokenServiceUnavailable,
+    UnexpectedAnswer,
     force_refresh_access_token,
     get_access_token,
     get_service_status,
@@ -147,9 +149,12 @@ async def test_status_parses_state_and_times(monkeypatch: pytest.MonkeyPatch) ->
         (_problem(403, "APP_NOT_ALLOWED"), AppNotAllowed),
         (_problem(503, "REAUTH_REQUIRED"), ReauthRequired),
         (_problem(503, "UPSTREAM_UNAVAILABLE"), TokenServiceUnavailable),
+        (_problem(503, "ENCRYPTION_UNAVAILABLE"), TokenServiceUnavailable),
+        (_problem(404, "NOT_FOUND"), UnexpectedAnswer),
+        (httpx.Response(302, headers={"Location": "https://elsewhere.example.org/"}), UnexpectedAnswer),
         (_problem(429, "REFRESH_RATE_LIMITED", {"Retry-After": "30"}), RefreshRateLimited),
         (_problem(500, "INTERNAL"), TokenServiceUnavailable),
-        (_problem(422, "VALIDATION_ERROR"), TokenServiceError),
+        (_problem(422, "VALIDATION_ERROR"), RequestRejected),
         (httpx.Response(200, text="not json"), InvalidTokenServiceResponse),
         (httpx.Response(200, json={"access_token": "x"}), InvalidTokenServiceResponse),
         (httpx.Response(200, json=[1]), InvalidTokenServiceResponse),
@@ -259,7 +264,10 @@ async def test_no_secret_in_logs_or_domain_errors(monkeypatch: pytest.MonkeyPatc
         (_problem(503, "UPSTREAM_UNAVAILABLE"), UpstreamServiceUnavailableError, None),
         (_problem(429, "REFRESH_RATE_LIMITED", {"Retry-After": "5"}), UpstreamServiceUnavailableError, None),
         (_problem(502, "BAD_GATEWAY"), UpstreamServiceUnavailableError, None),
-        (_problem(422, "VALIDATION_ERROR"), UpstreamServiceUnavailableError, None),
+        (_problem(503, "ENCRYPTION_UNAVAILABLE"), UpstreamServiceUnavailableError, None),
+        (_problem(422, "VALIDATION_ERROR"), ConfigurationError, None),
+        (_problem(404, "NOT_FOUND"), ConfigurationError, None),
+        (httpx.Response(302, headers={"Location": "https://elsewhere.example.org/"}), ConfigurationError, None),
     ],
 )
 async def test_get_access_token_maps_to_domain_errors(
@@ -533,3 +541,68 @@ async def test_cache_size_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
         await get_access_token(URL, f"key-{i}")
     assert len(token_service._TOKEN_CACHE) <= 5
     assert token_service.cache_key(URL, "key-11") in token_service._TOKEN_CACHE
+
+
+@pytest.mark.parametrize("raw", ["inf", "-inf", "nan", "Infinity", "1e999"])
+async def test_non_finite_retry_after_is_ignored(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    with pytest.raises(RefreshRateLimited) as exc_info:
+        await _client_call(monkeypatch, _problem(429, "REFRESH_RATE_LIMITED", {"Retry-After": raw}))
+    assert exc_info.value.retry_after is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [("-5", 0.0), ("1e9", token_service.MAX_RETRY_AFTER_SECONDS), ("99999999", token_service.MAX_RETRY_AFTER_SECONDS), ("12", 12.0)]
+)
+async def test_retry_after_is_clamped(monkeypatch: pytest.MonkeyPatch, raw: str, expected: float) -> None:
+    with pytest.raises(RefreshRateLimited) as exc_info:
+        await _client_call(monkeypatch, _problem(429, "REFRESH_RATE_LIMITED", {"Retry-After": raw}))
+    assert exc_info.value.retry_after == expected
+
+
+@pytest.mark.parametrize("raw", ["inf", "nan", "1e999", "1e9"])
+async def test_hostile_retry_after_never_crashes_and_cooldown_is_bounded(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    responses = iter([httpx.Response(200, json=_token_body()), _problem(429, "REFRESH_RATE_LIMITED", {"Retry-After": raw})])
+    _install(monkeypatch, lambda _r: next(responses))
+    old = await get_access_token(URL, API_KEY)
+    with pytest.raises(UpstreamServiceUnavailableError) as first:
+        await force_refresh_access_token(URL, API_KEY, old)
+    assert first.value.retry_after is None or first.value.retry_after <= token_service.MAX_RETRY_AFTER_SECONDS
+    with pytest.raises(UpstreamServiceUnavailableError) as second:
+        await force_refresh_access_token(URL, API_KEY, old)
+    assert second.value.retry_after is not None
+    assert second.value.retry_after <= token_service.MAX_RETRY_AFTER_SECONDS
+
+
+async def test_validation_error_is_not_transient_not_cached_and_logged(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_logger = MagicMock()
+    monkeypatch.setattr(token_service, "logger", fake_logger)
+    recorder = _install(monkeypatch, lambda _r: _problem(422, "VALIDATION_ERROR"))
+    for _ in range(2):
+        with pytest.raises(ConfigurationError) as exc_info:
+            await get_access_token(URL, API_KEY)
+        assert type(exc_info.value) is ConfigurationError
+        assert "try again" not in str(exc_info.value).lower()
+        assert "later" not in str(exc_info.value).lower()
+    assert len(recorder.requests) == 2
+    assert fake_logger.error.call_count == 2
+
+
+async def test_validation_error_does_not_fall_back_to_a_cached_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    responses = iter([httpx.Response(200, json=_token_body(seconds=100)), _problem(422, "VALIDATION_ERROR")])
+    _install(monkeypatch, lambda _r: next(responses))
+    await get_access_token(URL, API_KEY)
+    with pytest.raises(ConfigurationError):
+        await get_access_token(URL, API_KEY)
+
+
+async def test_encryption_unavailable_is_transient_and_uses_a_valid_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    responses = iter([httpx.Response(200, json=_token_body(seconds=100, access="cached")), _problem(503, "ENCRYPTION_UNAVAILABLE")])
+    _install(monkeypatch, lambda _r: next(responses))
+    await get_access_token(URL, API_KEY)
+    assert (await get_access_token(URL, API_KEY)).access_token == "cached"
+
+
+async def test_unexpected_answer_names_the_status_and_the_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, lambda _r: _problem(404, "NOT_FOUND"))
+    with pytest.raises(ConfigurationError, match=r"HTTP 404.*URL"):
+        await get_access_token(URL, API_KEY)

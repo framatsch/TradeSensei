@@ -1173,3 +1173,33 @@ class TestSchwabTokenSourceProperties:
             url, json={"type": "manual", "properties": {"schwab_token_service_url": "https://tokens.example.com"}}, headers=_auth(token)
         )
         assert by_new_type.status_code == 422, by_new_type.text
+
+
+class TestSchwabTokenSourceScenarioGaps:
+    """Remaining scenario coverage for the token-source properties."""
+
+    @pytest.mark.integration
+    async def test_update_rejects_invalid_token_source(self, client: AsyncClient) -> None:
+        token = await _register_and_get_token(client, username="tsrc_upd_inv", email="tsrc_upd_inv@example.com")
+        portfolio_id = await _create_portfolio(client, token, name="tsrc_upd_inv portfolio")
+        created = await client.post(_accounts_url(portfolio_id), json={"name": "Schwab", "type": "schwab"}, headers=_auth(token))
+        account_id = created.json()["data"]["id"]
+        response = await client.patch(
+            f"{_accounts_url(portfolio_id)}/{account_id}", json={"properties": {"schwab_token_source": "hybrid"}}, headers=_auth(token)
+        )
+        assert response.status_code == 422, response.text
+
+    @pytest.mark.integration
+    async def test_cluster_internal_http_url_is_accepted_through_the_api(self, client: AsyncClient) -> None:
+        token = await _register_and_get_token(client, username="tsrc_svc_url", email="tsrc_svc_url@example.com")
+        portfolio_id = await _create_portfolio(client, token, name="tsrc_svc_url portfolio")
+        response = await client.post(
+            _accounts_url(portfolio_id),
+            json={
+                "name": "Schwab",
+                "type": "schwab",
+                "properties": {**_REMOTE_PROPS, "schwab_token_service_url": "http://token-service.example.svc.cluster.local:8000"},
+            },
+            headers=_auth(token),
+        )
+        assert response.status_code == 201, response.text

@@ -260,6 +260,28 @@ class TestApiKeyNotEchoedInValidationErrors:
         assert _TS_KEY not in response.text
         assert "[REDACTED]" in response.text
 
+    async def test_other_credential_secrets_are_redacted_too(self, client: AsyncClient) -> None:
+        token = await _register(client, "rts_red_all")
+        portfolio = await client.post("/api/v1/portfolios", json={"name": "P", "base_currency": "USD"}, headers=_auth(token))
+        response = await client.post(
+            f"/api/v1/portfolios/{portfolio.json()['data']['id']}/accounts",
+            json={
+                "name": "Schwab",
+                "type": "schwab",
+                "properties": {
+                    "schwab_app_secret": "app-secret-value",
+                    "ibkr_flex_token": "flex-value",
+                    "snaptrade_account_id": "x",
+                    "schwab_app_key": "keep-visible",
+                },
+            },
+            headers=_auth(token),
+        )
+        assert response.status_code == 422
+        assert "app-secret-value" not in response.text
+        assert "flex-value" not in response.text
+        assert "keep-visible" in response.text
+
     async def test_other_validation_errors_are_unchanged(self, client: AsyncClient) -> None:
         token = await _register(client, "rts_red_o")
         response = await client.post("/api/v1/portfolios", json={"name": ""}, headers=_auth(token))

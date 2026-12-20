@@ -58,6 +58,7 @@ _HTTP_UNAUTHORIZED = 401
 _HTTP_FORBIDDEN = 403
 _HTTP_TOO_MANY_REQUESTS = 429
 _HTTP_SERVER_ERROR = 500
+_HTTP_UNPROCESSABLE = 422
 _HTTP_SUCCESS_MIN = 200
 _HTTP_SUCCESS_MAX = 300
 _HTTP_SERVICE_UNAVAILABLE = 503
@@ -66,6 +67,8 @@ MAX_RESPONSE_BYTES = 64 * 1024
 """Upper bound for a token-service response body; larger bodies are treated as a failure."""
 FAILURE_BACKOFF_SECONDS = 10.0
 """After a failed fetch without a usable cached token, callers get the same failure for this long."""
+MAX_RETRY_AFTER_SECONDS = 3600.0
+"""Upper bound applied to a ``Retry-After`` value from the token service."""
 DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 30.0
 """Cooldown for forced refreshes when a 429 carries no ``Retry-After``."""
 MAX_CACHE_ENTRIES = 256
@@ -187,6 +190,14 @@ class TokenServiceUnavailable(TokenServiceError):
 
 class InvalidTokenServiceResponse(TokenServiceUnavailable):
     """The service answered 2xx, but the body does not match the contract."""
+
+
+class RequestRejected(TokenServiceError):
+    """422 ``VALIDATION_ERROR``: the service refused the request itself. A retry cannot help."""
+
+
+class UnexpectedAnswer(TokenServiceError):
+    """Any other 3xx/4xx answer (for example 404 from a wrong base path). A retry cannot help."""
 
 
 class RefreshRateLimited(TokenServiceError):
@@ -404,8 +415,9 @@ class SchwabTokenServiceClient:
             return ReauthRequired("Schwab re-authorization required at the token service", **common)
         if status >= _HTTP_SERVER_ERROR:
             return TokenServiceUnavailable(f"Token service unavailable (HTTP {status})", **common)
-        # Includes 422 VALIDATION_ERROR and any other unexpected answer.
-        return TokenServiceError(f"Unexpected token service answer (HTTP {status})", **common)
+        if status == _HTTP_UNPROCESSABLE:
+            return RequestRejected("Token service rejected the request (HTTP 422)", **common)
+        return UnexpectedAnswer(f"Token service answered unexpectedly (HTTP {status})", **common)
 
     @staticmethod
     def _json_object(response: httpx.Response) -> dict[str, Any]:
@@ -477,9 +489,12 @@ def _retry_after(response: httpx.Response) -> float | None:
     if raw is None:
         return None
     try:
-        return max(0.0, float(raw))
+        value = float(raw)
     except ValueError:
         return None
+    if not math.isfinite(value):
+        return None
+    return min(max(0.0, value), MAX_RETRY_AFTER_SECONDS)
 
 
 # ---------------------------------------------------------------------------
@@ -491,9 +506,10 @@ def to_domain_error(exc: TokenServiceError) -> ConfigurationError:
     """Map a token-service error onto the existing broker exceptions.
 
     * ``REAUTH_REQUIRED`` -> :class:`BrokerReauthorizationRequiredError` (HTTP 409)
-    * rejected key or app -> :class:`ConfigurationError` (HTTP 400)
-    * everything transient, rate limits and unexpected answers ->
-      :class:`UpstreamServiceUnavailableError` (HTTP 503)
+    * rejected key or app, a refused request (422) and unexpected 3xx/4xx answers ->
+      :class:`ConfigurationError` (HTTP 400)
+    * everything transient (timeouts, 5xx incl. ``UPSTREAM_UNAVAILABLE`` and
+      ``ENCRYPTION_UNAVAILABLE``) and rate limits -> :class:`UpstreamServiceUnavailableError` (HTTP 503)
 
     The messages are fixed texts; they never contain the API key, a token or a response body.
     """
@@ -512,6 +528,10 @@ def to_domain_error(exc: TokenServiceError) -> ConfigurationError:
         retry_after = math.ceil(exc.retry_after) if exc.retry_after is not None else None
         suffix = f" Try again in {retry_after} seconds." if retry_after is not None else " Try again later."
         return UpstreamServiceUnavailableError(f"The token service rate-limited the token refresh.{suffix}", retry_after=retry_after)
+    if isinstance(exc, RequestRejected):
+        return ConfigurationError("The token service rejected the request. Check the token-service URL and the app identifier setting.")
+    if isinstance(exc, UnexpectedAnswer):
+        return ConfigurationError(f"The token service answered unexpectedly (HTTP {exc.status_code}). Check the token-service URL.")
     return UpstreamServiceUnavailableError("The token service is unavailable. Try again later.")
 
 
@@ -596,11 +616,13 @@ def _discard_on_rejection(key: CacheKey, exc: TokenServiceError) -> None:
     if isinstance(exc, InvalidServiceKey | AppNotAllowed):
         _TOKEN_CACHE.pop(key, None)
         logger.error("Token service rejected the configured API key or app (%s)", exc.code or type(exc).__name__)
+    elif isinstance(exc, RequestRejected | UnexpectedAnswer):
+        logger.error("Token service refused the request (HTTP %s, %s)", exc.status_code, exc.code or "no code")
 
 
 def _remember_failure(key: CacheKey, exc: TokenServiceError) -> None:
     """Remember a transient failure so concurrent and immediately following callers do not hit the service again."""
-    if isinstance(exc, TokenServiceUnavailable) or type(exc) is TokenServiceError:
+    if isinstance(exc, TokenServiceUnavailable):
         _FAILURES[key] = (time.monotonic() + FAILURE_BACKOFF_SECONDS, exc)
 
 

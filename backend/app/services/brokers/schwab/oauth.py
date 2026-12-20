@@ -115,11 +115,27 @@ def resolve_token_service_settings(account: Account | None, provided: dict[str, 
     """
     values = provided or {}
     url = resolve_property(values, account, (SCHWAB_TOKEN_SERVICE_URL_KEY,))
-    api_key = resolve_property(values, account, (SCHWAB_TOKEN_SERVICE_API_KEY_KEY,))
     try:
-        return validate_token_service_url(url), api_key
+        validated_url = validate_token_service_url(url)
     except ValueError as exc:
         raise ConfigurationError(str(exc)) from exc
+    supplied_url = (values.get(SCHWAB_TOKEN_SERVICE_URL_KEY) or "").strip()
+    supplied_key = (values.get(SCHWAB_TOKEN_SERVICE_API_KEY_KEY) or "").strip()
+    if supplied_url and not supplied_key and account is not None:
+        stored_url = resolve_optional_property(account, (SCHWAB_TOKEN_SERVICE_URL_KEY,))
+        if stored_url is None or _same_url(stored_url, validated_url) is False:
+            # The stored API key must not be sent to a host the user has just typed.
+            raise ConfigurationError("Enter the token-service API key together with a new token-service URL.")
+    api_key = resolve_property(values, account, (SCHWAB_TOKEN_SERVICE_API_KEY_KEY,))
+    return validated_url, api_key
+
+
+def _same_url(stored: str, validated: str) -> bool:
+    """Whether a stored URL equals an already validated URL after normalisation."""
+    try:
+        return validate_token_service_url(stored) == validated
+    except ValueError:
+        return False
 
 
 class SchwabTokenSession:
@@ -324,11 +340,13 @@ class SchwabOAuth:
     ) -> None:
         """Complete OAuth in paste mode from the pasted redirect URL."""
         account = await self._account_repo.get_by_id_with_properties(account_id, user_id)
-        if account is None:
-            raise AccountNotFoundError(f"Account {account_id} not found.")
-        self._reject_remote(account)
+        if account is not None:
+            self._reject_remote(account)
+        # Unchanged local behaviour: the mode check precedes the not-found check.
         if settings.schwab_oauth_mode != "paste":
             raise ConfigurationError("Schwab OAuth completion via pasted URL is only available in paste mode.")
+        if account is None:
+            raise AccountNotFoundError(f"Account {account_id} not found.")
 
         parsed = urlparse(redirect_url)
         query = parse_qs(parsed.query)

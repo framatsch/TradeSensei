@@ -1383,13 +1383,16 @@ class TestSchwabRemoteTokenSourceReviewFixes:
                 await svc.complete_schwab_connection(account.id, account.user_id, "https://127.0.0.1/?code=c&state=s")
 
     @pytest.mark.unit
-    async def test_complete_in_callback_mode_keeps_404_for_unknown_account(self, token_svc: Any) -> None:
+    async def test_complete_for_unknown_account_keeps_the_previous_error_order(self, token_svc: Any) -> None:
         token_svc([])
         svc = BrokerService(AsyncMock())
         svc._schwab_oauth._account_repo = AsyncMock()
         svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = None
         with patch("app.services.brokers.schwab.oauth.settings") as mock_settings:
             mock_settings.schwab_oauth_mode = "callback"
+            with pytest.raises(ConfigurationError, match="only available in paste mode"):
+                await svc.complete_schwab_connection(uuid.uuid4(), uuid.uuid4(), "https://127.0.0.1/?code=c&state=s")
+            mock_settings.schwab_oauth_mode = "paste"
             with pytest.raises(AccountNotFoundError):
                 await svc.complete_schwab_connection(uuid.uuid4(), uuid.uuid4(), "https://127.0.0.1/?code=c&state=s")
 
@@ -1404,3 +1407,89 @@ class TestSchwabRemoteTokenSourceReviewFixes:
             mock_settings.schwab_oauth_mode = "callback"
             with pytest.raises(ConfigurationError, match="only available in paste mode"):
                 await svc.complete_schwab_connection(account.id, account.user_id, "https://127.0.0.1/?code=c&state=s")
+
+
+class TestStoredApiKeyIsNotSentToANewUrl:
+    """Test connection: a stored API key is only reused for the stored URL."""
+
+    @pytest.mark.unit
+    async def test_new_url_without_key_is_refused_without_request(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("no request expected"))
+        provided = {"schwab_token_source": "remote", "schwab_token_service_url": "https://other.example.com"}
+        with pytest.raises(ConfigurationError, match="API key together with a new"):
+            await SchwabConnection().test(provided, _remote_account(), AsyncMock())
+        assert service.requests == []
+
+    @pytest.mark.unit
+    async def test_same_url_without_key_uses_the_stored_key(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        provided = {"schwab_token_source": "remote", "schwab_token_service_url": _TS_URL + "/"}
+        with _numbers_patch([_ACCOUNTS]):
+            await SchwabConnection().test(provided, _remote_account(), AsyncMock())
+        assert service.requests[0].headers["Authorization"] == f"Bearer {_TS_KEY}"
+
+    @pytest.mark.unit
+    async def test_new_url_with_key_is_used(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token())])
+        provided = {"schwab_token_source": "remote", "schwab_token_service_url": "https://other.example.com", "schwab_token_service_api_key": "typed"}
+        with _numbers_patch([_ACCOUNTS]):
+            await SchwabConnection().test(provided, _remote_account(), AsyncMock())
+        assert service.requests[0].url.host == "other.example.com"
+        assert service.requests[0].headers["Authorization"] == "Bearer typed"
+
+
+class TestSchwabTokenSourceScenarioGaps:
+    """Scenario coverage: local OAuth works with a blocked token service; two accounts side by side."""
+
+    @pytest.mark.unit
+    async def test_local_authorize_and_complete_make_no_token_service_call(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("token service must not be called"))
+        svc = BrokerService(AsyncMock())
+        account = _make_account(
+            AccountType.SCHWAB,
+            properties=[
+                _make_account_property("SCHWAB_APP_KEY", "encrypted-key"),
+                _make_account_property("SCHWAB_APP_SECRET", "encrypted-secret"),
+                _make_account_property("SCHWAB_OAUTH_STATE", "encrypted-state-1"),
+                _make_account_property("SCHWAB_OAUTH_CODE_VERIFIER", "encrypted-verifier"),
+            ],
+        )
+        svc._schwab_oauth._account_repo = AsyncMock()
+        svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = account
+        with (
+            patch("app.services.brokers.schwab.oauth.settings") as mock_settings,
+            patch("app.services.brokers.credentials.decrypt_token", side_effect=lambda x: x.replace("encrypted-", "")),
+            patch("app.services.brokers.schwab.oauth.SchwabClient.get_authorization_url", return_value="https://auth-url"),
+            patch.object(svc._schwab_oauth, "_upsert_account_property_encrypted", new=AsyncMock()),
+            patch.object(svc._schwab_oauth, "_exchange_and_store", new=AsyncMock()) as exchange,
+        ):
+            mock_settings.schwab_oauth_mode = "paste"
+            mock_settings.schwab_redirect_uri = "https://127.0.0.1"
+            assert await svc.start_schwab_authorization(account.id, account.user_id) == "https://auth-url"
+            await svc.complete_schwab_connection(account.id, account.user_id, "https://127.0.0.1/?code=c&state=state-1")
+        exchange.assert_awaited_once()
+        assert service.requests == []
+
+    @pytest.mark.unit
+    async def test_two_accounts_use_their_own_token_source(self, token_svc: Any) -> None:
+        service = token_svc([httpx.Response(200, json=_ts_token("remote-token"))])
+        local = _make_account(
+            AccountType.SCHWAB,
+            properties=[_make_account_property("SCHWAB_APP_KEY", "encrypted-key"), _make_account_property("SCHWAB_APP_SECRET", "encrypted-secret")],
+        )
+        seen: list[str] = []
+
+        async def numbers(self: object, access_token: str) -> list[dict[str, object]]:
+            del self
+            seen.append(access_token)
+            return _ACCOUNTS  # type: ignore[return-value]
+
+        with (
+            patch("app.services.brokers.schwab.adapter.SchwabClient.get_account_numbers", new=numbers),
+            patch("app.services.brokers.schwab.adapter.SchwabClient.get_transactions", new=AsyncMock(return_value=[])),
+            patch.object(SchwabOAuth, "get_valid_access_token", new=AsyncMock(return_value="local-token")),
+        ):
+            await SchwabRemoteSync().fetch(_remote_account(), SyncWindow(days=30), _new_session())
+            await SchwabRemoteSync().fetch(local, SyncWindow(days=30), _new_session())
+        assert seen == ["remote-token", "local-token"]
+        assert len(service.requests) == 1
