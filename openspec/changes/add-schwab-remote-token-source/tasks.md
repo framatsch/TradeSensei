@@ -9,10 +9,10 @@
 ## 2. Token service client
 
 - [x] 2.1 Create `backend/app/services/brokers/schwab/token_service.py` with `validate_token_service_url(url)` (scheme rule, no userinfo/query/fragment; design.md D3)
-- [ ] 2.2 In the same module add `SchwabTokenServiceClient` with `fetch_access_token()`, `force_refresh(rejected_expires_at)` and `status()` (httpx, timeout, `follow_redirects=False`, Problem Details parsing into typed errors for `INVALID_SERVICE_KEY`, `SERVICE_KEY_DISABLED`, `APP_NOT_ALLOWED`, `REAUTH_REQUIRED`, `UPSTREAM_UNAVAILABLE`, `REFRESH_RATE_LIMITED` and a generic unavailable error)
-- [ ] 2.3 Add the module-level token cache keyed by (URL, app id, SHA-256 of the API key) with a per-key `asyncio.Lock`, the renewal margin, reuse of a still-valid token on transient errors, and removal of the entry on key or app rejection (design.md D5)
-- [ ] 2.4 Redact the `Authorization` header and token values from exception text and logs
-- [ ] 2.5 Unit tests with mocked httpx transport for every row of the contract error table, the redirect case, URL validation (https, `.svc` http, external http, credentials, query, fragment; no host allow-list, design.md D3), ten concurrent callers ⇒ one fetch, reuse while valid, renewal inside the margin, transient error with valid cache, separate cache entries for different API keys
+- [x] 2.2 In the same module add `SchwabTokenServiceClient` with `fetch_access_token()`, `force_refresh(rejected_expires_at)` and `status()` (httpx, timeout, `follow_redirects=False`, Problem Details parsing into typed errors for `INVALID_SERVICE_KEY`, `SERVICE_KEY_DISABLED`, `APP_NOT_ALLOWED`, `REAUTH_REQUIRED`, `UPSTREAM_UNAVAILABLE`, `REFRESH_RATE_LIMITED` and a generic unavailable error)
+- [x] 2.3 Add the module-level token cache keyed by (URL, app id, SHA-256 of the API key) with a per-key `asyncio.Lock`, the renewal margin, reuse of a still-valid token on transient errors, and removal of the entry on key or app rejection (design.md D5)
+- [x] 2.4 Redact the `Authorization` header and token values from exception text and logs
+- [x] 2.5 Unit tests with mocked httpx transport for every row of the contract error table, the redirect case, URL validation (https, `.svc` http, external http, credentials, query, fragment; no host allow-list, design.md D3), ten concurrent callers ⇒ one fetch, reuse while valid, renewal inside the margin, transient error with valid cache, separate cache entries for different API keys
 
 ## 3. Account properties
 

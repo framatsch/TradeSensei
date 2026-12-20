@@ -10,15 +10,55 @@
 #
 # You should have received a copy of the GNU Affero General Public License
 
-"""Client helpers for an optional, external Schwab token service.
+"""Client and in-memory token cache for an optional, external Schwab token service.
 
-Only the URL safeguard lives here for now; the HTTP client and the token cache
-are added in a later step.
+The token service holds the single Schwab OAuth login and hands out short-lived
+access tokens. This module implements the client side of its HTTP contract:
+
+* ``GET  /v1/schwab/apps/{app_id}/access-token``
+* ``POST /v1/schwab/apps/{app_id}/access-token/refresh`` with the JSON body
+  ``{"rejected_expires_at": "<expires_at of the token Schwab rejected>"}``
+* ``GET  /v1/schwab/apps/{app_id}/status``
+
+All requests carry ``Authorization: Bearer <service API key>``. Errors use Problem
+Details (``application/problem+json``) with a ``code`` and are mapped to the typed
+exceptions below. Response bodies are never copied into messages.
+
+Secrets: the API key is only ever put into the ``Authorization`` request header. It
+never appears in exceptions, ``repr`` output or log records, and the original
+``httpx`` exceptions (which carry the request and its headers) are not chained into
+the raised errors. Access tokens are excluded from ``repr``.
 """
 
-from urllib.parse import urlsplit
+import asyncio
+import hashlib
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import quote, urlsplit
 
-from app.core.constants import SCHWAB_TOKEN_SERVICE_CLUSTER_HOST_SUFFIXES
+import httpx
+
+from app.core.config import settings
+from app.core.constants import SCHWAB_TOKEN_SERVICE_CLUSTER_HOST_SUFFIXES, SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED
+from app.core.exceptions import BrokerReauthorizationRequiredError, ConfigurationError, UpstreamServiceUnavailableError
+
+logger = logging.getLogger(__name__)
+
+_REDACTED = "[REDACTED]"
+_SENSITIVE_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+_HTTP_UNAUTHORIZED = 401
+_HTTP_FORBIDDEN = 403
+_HTTP_TOO_MANY_REQUESTS = 429
+_HTTP_SERVER_ERROR = 500
+_HTTP_SUCCESS_MIN = 200
+_HTTP_SUCCESS_MAX = 300
+_HTTP_SERVICE_UNAVAILABLE = 503
+
+TOKEN_SERVICE_TRANSPORT: httpx.AsyncBaseTransport | None = None
+"""Optional ``httpx`` transport used for every token-service request. Test seam only."""
 
 
 def validate_token_service_url(url: str) -> str:
@@ -53,3 +93,480 @@ def validate_token_service_url(url: str) -> str:
     if parts.scheme == "http" and not hostname.lower().endswith(SCHWAB_TOKEN_SERVICE_CLUSTER_HOST_SUFFIXES):
         raise ValueError("schwab_token_service_url must use https (http is only allowed for cluster-internal hosts)")
     return candidate.rstrip("/")
+
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+
+
+class TokenServiceError(Exception):
+    """Base class of every error raised by the token-service client.
+
+    Attributes:
+        message: Fixed, secret-free message.
+        status_code: HTTP status, ``None`` for transport errors.
+        code: Problem Details ``code`` when present.
+    """
+
+    def __init__(self, message: str, *, status_code: int | None = None, code: str | None = None) -> None:
+        """Store the message, HTTP status and Problem Details code."""
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+        self.code = code
+
+
+class InvalidServiceKey(TokenServiceError):
+    """401 ``INVALID_SERVICE_KEY``: the API key is unknown. Do not retry."""
+
+
+class ServiceKeyDisabled(InvalidServiceKey):
+    """403 ``SERVICE_KEY_DISABLED``: the API key was revoked. Do not retry."""
+
+
+class AppNotAllowed(TokenServiceError):
+    """403 ``APP_NOT_ALLOWED``: the key is not bound to the requested app identifier.
+
+    Attributes:
+        app_id: The app identifier that was requested.
+    """
+
+    def __init__(self, message: str, *, app_id: str, status_code: int | None = None, code: str | None = None) -> None:
+        """Store the requested app identifier."""
+        super().__init__(message, status_code=status_code, code=code)
+        self.app_id = app_id
+
+
+class ReauthRequired(TokenServiceError):
+    """503 ``REAUTH_REQUIRED``: a human must log in again at the token service."""
+
+
+class TokenServiceUnavailable(TokenServiceError):
+    """The service could not deliver a token right now (timeout, connection, 5xx, 503 ``UPSTREAM_UNAVAILABLE``)."""
+
+
+class InvalidTokenServiceResponse(TokenServiceUnavailable):
+    """The service answered 2xx, but the body does not match the contract."""
+
+
+class RefreshRateLimited(TokenServiceError):
+    """429 ``REFRESH_RATE_LIMITED``: forced refresh was called too often.
+
+    Attributes:
+        retry_after: ``Retry-After`` in seconds, if sent.
+    """
+
+    def __init__(self, message: str, *, retry_after: float | None, status_code: int | None = None, code: str | None = None) -> None:
+        """Store the ``Retry-After`` value."""
+        super().__init__(message, status_code=status_code, code=code)
+        self.retry_after = retry_after
+
+
+# ---------------------------------------------------------------------------
+# Result types
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AccessToken:
+    """Access token as returned by the service; ``access_token`` is hidden in ``repr``.
+
+    Attributes:
+        access_token: The opaque bearer token.
+        expires_at: Expiry of the access token (UTC).
+        app_key: Schwab app key reported by the service.
+        token_type: Token type, normally ``Bearer``.
+        refresh_token_expires_at: Expiry of the refresh token at the service, if known.
+        expires_at_raw: ``expires_at`` exactly as sent, echoed as ``rejected_expires_at``.
+    """
+
+    access_token: str = field(repr=False)
+    expires_at: datetime
+    app_key: str = ""
+    token_type: str = "Bearer"  # noqa: S105  # token type label, not a secret
+    refresh_token_expires_at: datetime | None = None
+    expires_at_raw: str = ""
+
+    def seconds_remaining(self, now: datetime | None = None) -> float:
+        """Seconds until ``expires_at`` (negative once expired)."""
+        return (self.expires_at - (now or datetime.now(UTC))).total_seconds()
+
+
+@dataclass(frozen=True)
+class ServiceStatus:
+    """Connection state of one app at the service (no token values).
+
+    Attributes:
+        state: ``connected``, ``reauth_required`` or ``not_configured``.
+        expires_at: Expiry of the current access token, if known.
+        refresh_token_expires_at: Expiry of the refresh token, if known.
+        last_refresh_at: Time of the last refresh, if known.
+    """
+
+    state: str
+    expires_at: datetime | None = None
+    refresh_token_expires_at: datetime | None = None
+    last_refresh_at: datetime | None = None
+
+
+def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of ``headers`` with credential-bearing values replaced."""
+    return {name: (_REDACTED if name.lower() in _SENSITIVE_HEADERS else value) for name, value in headers.items()}
+
+
+# ---------------------------------------------------------------------------
+# Client
+# ---------------------------------------------------------------------------
+
+
+class SchwabTokenServiceClient:
+    """Client of the token service for one Schwab app.
+
+    The base URL is validated with :func:`validate_token_service_url` on every
+    construction, so the URL rule is re-checked before any request is sent.
+
+    Args:
+        base_url: Service base URL, e.g. ``https://tokens.example.com``.
+        api_key: The service API key (sent as a Bearer token).
+        app_id: Schwab app identifier at the service. Defaults to the setting.
+        timeout: Per-request timeout in seconds. Defaults to the setting.
+        transport: Optional ``httpx`` transport, mainly for tests.
+
+    Raises:
+        ValueError: If the URL violates the safeguard or a value is empty.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        *,
+        app_id: str | None = None,
+        timeout: float | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        """Validate the arguments and create the HTTP client."""
+        if not api_key.strip():
+            raise ValueError("api_key must not be empty")
+        resolved_app_id = (app_id if app_id is not None else settings.schwab_token_service_app_id).strip()
+        if not resolved_app_id:
+            raise ValueError("app_id must not be empty")
+        self._base_url = validate_token_service_url(base_url)
+        self._api_key = api_key.strip()
+        self._app_id = resolved_app_id
+        self._timeout = timeout if timeout is not None else settings.schwab_token_service_timeout_seconds
+        # No redirects: a redirect must never carry the Authorization header elsewhere.
+        self._http = httpx.AsyncClient(timeout=self._timeout, follow_redirects=False, transport=transport or TOKEN_SERVICE_TRANSPORT)
+
+    def __repr__(self) -> str:
+        """Return a representation without the API key."""
+        return f"SchwabTokenServiceClient(base_url={self._base_url!r}, app_id={self._app_id!r}, api_key={_REDACTED!r})"
+
+    @property
+    def app_id(self) -> str:
+        """The app identifier used in the request paths."""
+        return self._app_id
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP client."""
+        await self._http.aclose()
+
+    async def __aenter__(self) -> "SchwabTokenServiceClient":
+        """Enter the async context."""
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        """Close the client on exit."""
+        await self.aclose()
+
+    async def fetch_access_token(self) -> AccessToken:
+        """Return the app's current access token (the service refreshes it if needed)."""
+        response = await self._request("GET", "access-token")
+        return self._parse_token(response)
+
+    async def force_refresh(self, rejected_expires_at: "AccessToken | datetime | str") -> AccessToken:
+        """Ask for a new token after Schwab rejected the one expiring at ``rejected_expires_at``.
+
+        The service is idempotent per rejected token: if it already holds a later
+        token it returns that one without calling Schwab.
+        """
+        body = {"rejected_expires_at": _format_rejected(rejected_expires_at)}
+        response = await self._request("POST", "access-token/refresh", json=body)
+        return self._parse_token(response)
+
+    async def status(self) -> ServiceStatus:
+        """Return the connection state of the app (no token values)."""
+        response = await self._request("GET", "status")
+        data = self._json_object(response)
+        state = data.get("state")
+        if not isinstance(state, str) or not state:
+            raise InvalidTokenServiceResponse("Token service status response has no state", status_code=response.status_code)
+        return ServiceStatus(
+            state=state,
+            expires_at=_optional_datetime(data.get("expires_at")),
+            refresh_token_expires_at=_optional_datetime(data.get("refresh_token_expires_at")),
+            last_refresh_at=_optional_datetime(data.get("last_refresh_at")),
+        )
+
+    def _url(self, suffix: str) -> str:
+        return f"{self._base_url}/v1/schwab/apps/{quote(self._app_id, safe='')}/{suffix}"
+
+    async def _request(self, method: str, suffix: str, *, json: dict[str, Any] | None = None) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {self._api_key}", "Accept": "application/json"}
+        try:
+            response = await self._http.request(method, self._url(suffix), headers=headers, json=json)
+        except httpx.TimeoutException:
+            logger.warning("Token service request timed out", extra={"path": suffix})
+            raise TokenServiceUnavailable(f"Token service did not answer within {self._timeout:g}s") from None
+        except httpx.HTTPError as exc:
+            # Only the exception class is reported: httpx errors reference the request and its headers.
+            logger.warning("Token service request failed", extra={"path": suffix, "error_type": type(exc).__name__})
+            raise TokenServiceUnavailable(f"Token service request failed ({type(exc).__name__})") from None
+        if _HTTP_SUCCESS_MIN <= response.status_code < _HTTP_SUCCESS_MAX:
+            return response
+        raise self._error_for(response)
+
+    def _error_for(self, response: httpx.Response) -> TokenServiceError:
+        status = response.status_code
+        code = _problem_code(response)
+        common: dict[str, Any] = {"status_code": status, "code": code}
+        if status == _HTTP_UNAUTHORIZED:
+            return InvalidServiceKey("Token service rejected the API key", **common)
+        if status == _HTTP_FORBIDDEN and code == "SERVICE_KEY_DISABLED":
+            return ServiceKeyDisabled("Token service API key is disabled", **common)
+        if status == _HTTP_FORBIDDEN:
+            return AppNotAllowed(f"Token service API key is not allowed to use app '{self._app_id}'", app_id=self._app_id, **common)
+        if status == _HTTP_TOO_MANY_REQUESTS:
+            return RefreshRateLimited("Token service rate-limited the refresh", retry_after=_retry_after(response), **common)
+        if status == _HTTP_SERVICE_UNAVAILABLE and code == "REAUTH_REQUIRED":
+            return ReauthRequired("Schwab re-authorization required at the token service", **common)
+        if status >= _HTTP_SERVER_ERROR:
+            return TokenServiceUnavailable(f"Token service unavailable (HTTP {status})", **common)
+        # Includes 422 VALIDATION_ERROR and any other unexpected answer.
+        return TokenServiceError(f"Unexpected token service answer (HTTP {status})", **common)
+
+    @staticmethod
+    def _json_object(response: httpx.Response) -> dict[str, Any]:
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise InvalidTokenServiceResponse("Token service response is not a JSON object", status_code=response.status_code)
+        return data
+
+    def _parse_token(self, response: httpx.Response) -> AccessToken:
+        data = self._json_object(response)
+        access_token = data.get("access_token")
+        app_key = data.get("app_key")
+        raw_expires = data.get("expires_at")
+        if not isinstance(access_token, str) or not access_token:
+            raise InvalidTokenServiceResponse("Token service response has no access_token", status_code=response.status_code)
+        expires_at = _optional_datetime(raw_expires)
+        if expires_at is None or not isinstance(raw_expires, str):
+            raise InvalidTokenServiceResponse("Token service response has no valid expires_at", status_code=response.status_code)
+        token_type = data.get("token_type")
+        return AccessToken(
+            access_token=access_token,
+            expires_at=expires_at,
+            expires_at_raw=raw_expires,
+            app_key=app_key if isinstance(app_key, str) else "",
+            token_type=token_type if isinstance(token_type, str) else "Bearer",
+            refresh_token_expires_at=_optional_datetime(data.get("refresh_token_expires_at")),
+        )
+
+
+def _optional_datetime(value: Any) -> datetime | None:  # noqa: ANN401  # parses untyped JSON values
+    """Parse an ISO-8601 timestamp (``Z`` allowed) as an aware datetime, else ``None``."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _format_rejected(value: "AccessToken | datetime | str") -> str:
+    if isinstance(value, AccessToken):
+        return value.expires_at_raw or _format_datetime(value.expires_at)
+    if isinstance(value, datetime):
+        return _format_datetime(value)
+    return value
+
+
+def _format_datetime(value: datetime) -> str:
+    aware = value if value.tzinfo else value.replace(tzinfo=UTC)
+    return aware.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _problem_code(response: httpx.Response) -> str | None:
+    """Return the Problem Details ``code`` of a response, if any."""
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if isinstance(code, str) else None
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    raw = response.headers.get("Retry-After")
+    if raw is None:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Domain error mapping
+# ---------------------------------------------------------------------------
+
+
+def to_domain_error(exc: TokenServiceError) -> ConfigurationError:
+    """Map a token-service error onto the existing broker exceptions.
+
+    * ``REAUTH_REQUIRED`` -> :class:`BrokerReauthorizationRequiredError` (HTTP 409)
+    * rejected key or app -> :class:`ConfigurationError` (HTTP 400)
+    * everything transient, rate limits and unexpected answers ->
+      :class:`UpstreamServiceUnavailableError` (HTTP 503)
+
+    The messages are fixed texts; they never contain the API key, a token or a response body.
+    """
+    if isinstance(exc, ReauthRequired):
+        return BrokerReauthorizationRequiredError(
+            "Schwab authorization has expired at the token service. Re-authorize at the token service, then retry.",
+            code=SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED,
+        )
+    if isinstance(exc, ServiceKeyDisabled):
+        return ConfigurationError("The token-service API key is disabled.")
+    if isinstance(exc, InvalidServiceKey):
+        return ConfigurationError("The token-service API key was rejected.")
+    if isinstance(exc, AppNotAllowed):
+        return ConfigurationError(f"The token-service API key is not allowed to use the app '{exc.app_id}'.")
+    if isinstance(exc, RefreshRateLimited):
+        return UpstreamServiceUnavailableError("The token service rate-limited the token refresh. Try again later.")
+    return UpstreamServiceUnavailableError("The token service is unavailable. Try again later.")
+
+
+# ---------------------------------------------------------------------------
+# In-memory token cache (process-local, never persisted)
+# ---------------------------------------------------------------------------
+
+CacheKey = tuple[str, str, str]
+_TOKEN_CACHE: dict[CacheKey, AccessToken] = {}
+_KEY_LOCKS: dict[CacheKey, asyncio.Lock] = {}
+
+
+def cache_key(base_url: str, api_key: str, app_id: str | None = None) -> CacheKey:
+    """Return the cache key: URL, app identifier and SHA-256 digest of the API key."""
+    resolved_app_id = (app_id if app_id is not None else settings.schwab_token_service_app_id).strip()
+    return (base_url.strip().rstrip("/"), resolved_app_id, hashlib.sha256(api_key.strip().encode("utf-8")).hexdigest())
+
+
+def clear_token_cache() -> None:
+    """Drop every cached token and lock (used by tests)."""
+    _TOKEN_CACHE.clear()
+    _KEY_LOCKS.clear()
+
+
+def _usable(token: AccessToken, margin: float) -> bool:
+    return token.seconds_remaining() > margin
+
+
+def _lock_for(key: CacheKey) -> asyncio.Lock:
+    lock = _KEY_LOCKS.get(key)
+    if lock is None:
+        lock = _KEY_LOCKS[key] = asyncio.Lock()
+    return lock
+
+
+def _build_client(base_url: str, api_key: str) -> SchwabTokenServiceClient:
+    try:
+        return SchwabTokenServiceClient(base_url, api_key)
+    except ValueError as exc:
+        raise ConfigurationError(str(exc)) from exc
+
+
+def _discard_on_rejection(key: CacheKey, exc: TokenServiceError) -> None:
+    """Drop the cached token after a key or app rejection and log it at error level."""
+    if isinstance(exc, InvalidServiceKey | AppNotAllowed):
+        _TOKEN_CACHE.pop(key, None)
+        logger.error("Token service rejected the configured API key or app (%s)", exc.code or type(exc).__name__)
+
+
+async def get_access_token(base_url: str, api_key: str) -> AccessToken:
+    """Return a token for the service, from the cache while it is still fresh.
+
+    A cached token is reused while more than ``schwab_token_refresh_margin_seconds``
+    remain. Concurrent callers for the same key share one fetch. If a renewal fails
+    transiently and the cached token has not yet expired, that token is used.
+
+    Raises:
+        ConfigurationError: If the URL is not allowed or the key or app is rejected.
+        BrokerReauthorizationRequiredError: If the service needs a new login.
+        UpstreamServiceUnavailableError: If the service is unavailable and no usable token is cached.
+    """
+    key = cache_key(base_url, api_key)
+    margin = settings.schwab_token_refresh_margin_seconds
+    cached = _TOKEN_CACHE.get(key)
+    if cached is not None and _usable(cached, margin):
+        return cached
+    client = _build_client(base_url, api_key)
+    try:
+        async with _lock_for(key):
+            cached = _TOKEN_CACHE.get(key)
+            if cached is not None and _usable(cached, margin):
+                return cached
+            try:
+                token = await client.fetch_access_token()
+            except TokenServiceError as exc:
+                _discard_on_rejection(key, exc)
+                if isinstance(exc, TokenServiceUnavailable) and cached is not None and cached.seconds_remaining() > 0:
+                    logger.warning("Token service unavailable; using the cached token")
+                    return cached
+                raise to_domain_error(exc) from None
+            _TOKEN_CACHE[key] = token
+            return token
+    finally:
+        await client.aclose()
+
+
+async def force_refresh_access_token(base_url: str, api_key: str, rejected: AccessToken) -> AccessToken:
+    """Ask the service for a new token after Schwab rejected ``rejected`` and cache the answer.
+
+    Raises:
+        ConfigurationError: If the URL is not allowed or the key or app is rejected.
+        BrokerReauthorizationRequiredError: If the service needs a new login.
+        UpstreamServiceUnavailableError: On rate limiting or when the service is unavailable.
+    """
+    key = cache_key(base_url, api_key)
+    client = _build_client(base_url, api_key)
+    try:
+        async with _lock_for(key):
+            try:
+                token = await client.force_refresh(rejected)
+            except TokenServiceError as exc:
+                _discard_on_rejection(key, exc)
+                raise to_domain_error(exc) from None
+            _TOKEN_CACHE[key] = token
+            return token
+    finally:
+        await client.aclose()
+
+
+async def get_service_status(base_url: str, api_key: str) -> ServiceStatus:
+    """Return the app status at the token service (never cached).
+
+    Raises:
+        ConfigurationError: If the URL is not allowed.
+        TokenServiceError: For every failure of the request, so the caller can classify it.
+    """
+    client = _build_client(base_url, api_key)
+    try:
+        return await client.status()
+    finally:
+        await client.aclose()
