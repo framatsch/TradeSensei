@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.26.0] - 2026-12-20
+
 ### Changed
 - [backend] `schwab_token_service_url` accepts the complete client URL copied from the token service (`<base>/v1/schwab/apps/<app_id>`); the app identifier in the URL wins over `SCHWAB_TOKEN_SERVICE_APP_ID`. A plain base URL still works. Other paths containing `/v1/schwab` (e.g. `/access-token`) are rejected with HTTP 422.
 - [frontend] The Token Service URL field explains that it expects the client URL from the token service.
