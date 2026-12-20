@@ -1108,6 +1108,30 @@ export type BrokerStatusResponse = {
      * The configured Schwab OAuth mode ('paste' or 'callback').
      */
     schwab_oauth_mode?: string | null;
+    /**
+     * Token Source
+     *
+     * Schwab token source of the account: 'local' (own OAuth login) or 'remote' (external token service). Null for non-Schwab status.
+     */
+    token_source?: 'local' | 'remote' | null;
+    /**
+     * Token Service State
+     *
+     * State of the app at the token service (remote mode only): 'rejected' means the API key or app was refused, 'unreachable' means the service did not answer usefully. Null in local mode.
+     */
+    token_service_state?: 'connected' | 'reauth_required' | 'not_configured' | 'rejected' | 'unreachable' | null;
+    /**
+     * Refresh Token Expires At
+     *
+     * UTC expiry of the Schwab refresh token at the token service (remote mode). Null in local mode or when unknown.
+     */
+    refresh_token_expires_at?: string | null;
+    /**
+     * Days Remaining
+     *
+     * Whole days until the refresh token expires, rounded down, never negative (remote mode). Null in local mode or when unknown.
+     */
+    days_remaining?: number | null;
 };
 
 /**
@@ -8559,9 +8583,17 @@ export type TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostEr
      */
     404: unknown;
     /**
+     * SnapTrade brokerage authorization expired or disabled, or a Schwab account with token source 'remote' needs re-authorization at the token service (`detail.code` `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED`).
+     */
+    409: unknown;
+    /**
      * Request payload failed schema validation.
      */
     422: unknown;
+    /**
+     * Upstream broker API or token service is rate limiting or unavailable.
+     */
+    503: unknown;
 };
 
 export type TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostResponses = {
@@ -12188,11 +12220,15 @@ export type SyncAccountApiV1BrokerSyncAccountIdPostErrors = {
      */
     404: unknown;
     /**
+     * The broker connection must be re-authorized. For a Schwab account with token source 'remote' the `detail.code` is `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED`: re-authorize at the token service, then retry.
+     */
+    409: unknown;
+    /**
      * Validation Error
      */
     422: HttpValidationError;
     /**
-     * Broker API temporarily unavailable; retry later.
+     * Broker API or token service temporarily unavailable; retry later.
      */
     503: unknown;
 };
@@ -12233,6 +12269,10 @@ export type StartSchwabAuthorizationApiV1BrokerSchwabAuthorizeAccountIdPostError
      * Account not found (or owned by another user).
      */
     404: unknown;
+    /**
+     * The account's token source is 'remote'; local OAuth actions are refused. `detail` is `{code: SCHWAB_TOKEN_SOURCE_REMOTE, message}`.
+     */
+    409: unknown;
     /**
      * Validation Error
      */
@@ -12276,6 +12316,10 @@ export type CompleteSchwabConnectionApiV1BrokerSchwabCompleteAccountIdPostErrors
      */
     404: unknown;
     /**
+     * The account's token source is 'remote'; local OAuth actions are refused. `detail` is `{code: SCHWAB_TOKEN_SOURCE_REMOTE, message}`.
+     */
+    409: unknown;
+    /**
      * Validation Error
      */
     422: HttpValidationError;
@@ -12309,6 +12353,10 @@ export type SchwabCallbackApiV1BrokerSchwabCallbackGetData = {
 };
 
 export type SchwabCallbackApiV1BrokerSchwabCallbackGetErrors = {
+    /**
+     * The resolved account's token source is 'remote'; the code is not exchanged. HTML failure page.
+     */
+    409: unknown;
     /**
      * Validation Error
      */
@@ -12385,6 +12433,10 @@ export type DisconnectSchwabApiV1BrokerSchwabConnectAccountIdDeleteErrors = {
      * Account not found (or owned by another user).
      */
     404: unknown;
+    /**
+     * The account's token source is 'remote'; local OAuth actions are refused. `detail` is `{code: SCHWAB_TOKEN_SOURCE_REMOTE, message}`.
+     */
+    409: unknown;
     /**
      * Validation Error
      */

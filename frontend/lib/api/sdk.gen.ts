@@ -383,7 +383,7 @@ export const linkSnaptradeAccountApiV1PortfoliosPortfolioIdAccountsAccountIdSnap
 /**
  * Test Broker API Connection
  *
- * Validate supplied (or stored) broker credentials for IBKR or Schwab without creating or updating an account.
+ * Validate supplied (or stored) broker credentials for IBKR, Schwab or SnapTrade without creating or updating an account.
  */
 export const testConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPost = <ThrowOnError extends boolean = false>(options: Options<TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostData, ThrowOnError>) => (options.client ?? client).post<TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostResponses, TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
@@ -1761,7 +1761,7 @@ export const schwabCallbackApiV1BrokerSchwabCallbackGet = <ThrowOnError extends 
 /**
  * Get Schwab OAuth connection status
  *
- * Returns whether the Schwab account currently has stored OAuth access/refresh tokens.
+ * Returns the Schwab connection status. For token source 'local' it reports whether OAuth access/refresh tokens are stored. For token source 'remote' it queries the token service once and reports `token_service_state`, `refresh_token_expires_at` and `days_remaining`; the response is HTTP 200 whatever the token service answers.
  */
 export const getSchwabStatusApiV1BrokerSchwabStatusAccountIdGet = <ThrowOnError extends boolean = false>(options: Options<GetSchwabStatusApiV1BrokerSchwabStatusAccountIdGetData, ThrowOnError>) => (options.client ?? client).get<GetSchwabStatusApiV1BrokerSchwabStatusAccountIdGetResponses, GetSchwabStatusApiV1BrokerSchwabStatusAccountIdGetErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }],
