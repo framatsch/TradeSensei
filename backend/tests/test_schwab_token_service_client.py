@@ -2,9 +2,9 @@
 
 import asyncio
 import json
-import logging
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -230,8 +230,9 @@ def test_redact_headers() -> None:
     assert redacted == {"Authorization": "[REDACTED]", "Accept": "application/json", "Cookie": "[REDACTED]"}
 
 
-async def test_no_secret_in_logs_or_domain_errors(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.DEBUG)
+async def test_no_secret_in_logs_or_domain_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_logger = MagicMock()
+    monkeypatch.setattr(token_service, "logger", fake_logger)
     responses = iter([httpx.Response(200, json=_token_body()), _problem(401, "INVALID_SERVICE_KEY")])
     _install(monkeypatch, lambda _r: next(responses))
     await get_access_token(URL, API_KEY)
@@ -239,9 +240,10 @@ async def test_no_secret_in_logs_or_domain_errors(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(ConfigurationError) as exc_info:
         await get_access_token(URL, API_KEY)
     assert API_KEY not in str(exc_info.value)
-    assert ACCESS not in caplog.text
-    assert API_KEY not in caplog.text
-    assert any(r.levelno == logging.ERROR for r in caplog.records)
+    fake_logger.error.assert_called_once()
+    logged = repr(fake_logger.mock_calls)
+    assert API_KEY not in logged
+    assert ACCESS not in logged
 
 
 # ---- domain mapping through the cache functions -------------------------------------
