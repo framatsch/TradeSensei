@@ -24,7 +24,7 @@ Each Schwab broker account SHALL have a token source, stored as the account prop
 - **THEN** the system SHALL reject the request with HTTP 422
 
 ### Requirement: Token service properties use the existing credential handling
-In remote mode the account SHALL hold the token-service base URL in the property `schwab_token_service_url` and the token-service API key in the property `schwab_token_service_api_key`. Both, and `schwab_token_source`, SHALL be handled like the existing account credentials: supplied through `properties` of the account create and update requests, stored Fernet-encrypted in `account_properties`, returned to the owning user by the account credentials endpoint, and edited in the account dialogs with the same masked input and show/hide control as the Schwab app secret. The three keys SHALL be accepted in this lowercase spelling only; a request carrying another casing of these keys SHALL be rejected with HTTP 422. The API key SHALL NOT be written to logs and SHALL NOT be exposed through the MCP interface. Saving an account with `schwab_token_source` `remote` SHALL require that the URL and the API key are present after the update is applied.
+In remote mode the account SHALL hold the token-service base URL in the property `schwab_token_service_url` and the token-service API key in the property `schwab_token_service_api_key`. Both, and `schwab_token_source`, SHALL be handled like the existing account credentials: supplied through `properties` of the account create and update requests, stored Fernet-encrypted in `account_properties`, returned to the owning user by the account credentials endpoint, and edited in the account dialogs with the same masked input and show/hide control as the Schwab app secret. An empty value for `schwab_token_service_url` or `schwab_token_service_api_key` SHALL be accepted as long as the token source is not `remote`. The three keys SHALL be accepted in this lowercase spelling only; a request carrying another casing of these keys SHALL be rejected with HTTP 422. The API key SHALL NOT be written to logs and SHALL NOT be exposed through the MCP interface. Saving an account with `schwab_token_source` `remote` SHALL require that the URL and the API key are present after the update is applied.
 
 #### Scenario: Switching an account to remote
 - **WHEN** the owner updates a Schwab account with `schwab_token_source` `remote`, a valid `schwab_token_service_url` and a `schwab_token_service_api_key`
@@ -53,7 +53,7 @@ In remote mode the account SHALL hold the token-service base URL in the property
 - **THEN** selecting `local` SHALL show the app key and app secret fields instead
 
 ### Requirement: Token service URL safeguard
-The system SHALL accept a `schwab_token_service_url` only if it uses the scheme `https`, or the scheme `http` with a host ending in `.svc` or `.svc.cluster.local`, and only if it contains no user information, query or fragment. The rule SHALL be checked when the account is saved and again before every request to the token service. The token-service client SHALL NOT follow HTTP redirects and SHALL call only the token-service paths under `/v1/schwab/apps/{app_id}/`. The body of a token-service response SHALL NOT be returned to the user; failures SHALL be reported with fixed messages. Remote mode SHALL need no operator setting beyond the account's own properties.
+The system SHALL accept a `schwab_token_service_url` only if it uses the scheme `https`, or the scheme `http` with a host ending in `.svc` or `.svc.cluster.local`, and only if it contains no user information, query or fragment and its host consists only of valid host name or IP address characters (no whitespace, control characters, backslashes or percent escapes). The rule SHALL be checked when the account is saved and again before every request to the token service. The token-service client SHALL NOT follow HTTP redirects and SHALL call only the token-service paths under `/v1/schwab/apps/{app_id}/`. The body of a token-service response SHALL NOT be returned to the user; failures SHALL be reported with fixed messages. Remote mode SHALL need no operator setting beyond the account's own properties.
 
 #### Scenario: HTTPS host accepted
 - **WHEN** an account is saved with `schwab_token_service_url` `https://tokens.example.com`
@@ -64,7 +64,7 @@ The system SHALL accept a `schwab_token_service_url` only if it uses the scheme 
 - **THEN** the system SHALL reject the request with HTTP 422
 
 #### Scenario: Cluster-internal HTTP allowed
-- **WHEN** an account is saved with `schwab_token_service_url` `http://schwab-token-service.auth.svc.cluster.local:8000`
+- **WHEN** an account is saved with `schwab_token_service_url` `http://token-service.example.svc.cluster.local:8000`
 - **THEN** the system SHALL accept the URL
 
 #### Scenario: URL with credentials or query

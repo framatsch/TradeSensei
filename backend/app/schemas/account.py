@@ -121,7 +121,7 @@ def validate_token_source_properties(properties: dict[str, str] | None, account_
     if source is not None and source not in SCHWAB_TOKEN_SOURCE_VALUES:
         raise ValueError(f"{SCHWAB_TOKEN_SOURCE_KEY} must be one of {sorted(SCHWAB_TOKEN_SOURCE_VALUES)}")
     url = properties.get(SCHWAB_TOKEN_SERVICE_URL_KEY)
-    if url is not None:
+    if url is not None and url.strip():
         validate_token_service_url(url)
 
 

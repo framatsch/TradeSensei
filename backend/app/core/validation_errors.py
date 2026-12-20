@@ -28,7 +28,7 @@ REDACTED_INPUT = "[REDACTED]"
 def _redact(value: Any) -> Any:  # noqa: ANN401  # walks arbitrary JSON-like request input
     """Return ``value`` with every token-service API key replaced, recursively."""
     if isinstance(value, dict):
-        return {key: (REDACTED_INPUT if key == SCHWAB_TOKEN_SERVICE_API_KEY_KEY else _redact(item)) for key, item in value.items()}
+        return {key: (REDACTED_INPUT if str(key).lower() == SCHWAB_TOKEN_SERVICE_API_KEY_KEY else _redact(item)) for key, item in value.items()}
     if isinstance(value, list):
         return [_redact(item) for item in value]
     return value
@@ -46,6 +46,6 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         redacted = dict(error)
         if "input" in redacted:
             location = redacted.get("loc") or ()
-            redacted["input"] = REDACTED_INPUT if location and location[-1] == SCHWAB_TOKEN_SERVICE_API_KEY_KEY else _redact(redacted["input"])
+            redacted["input"] = REDACTED_INPUT if location and str(location[-1]).lower() == SCHWAB_TOKEN_SERVICE_API_KEY_KEY else _redact(redacted["input"])
         errors.append(redacted)
     return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, content={"detail": jsonable_encoder(errors)})

@@ -248,8 +248,57 @@ class TestApiKeyNotEchoedInValidationErrors:
         assert _TS_KEY not in response.text
         assert "[REDACTED]" in response.text
 
+    async def test_redaction_is_case_insensitive(self, client: AsyncClient) -> None:
+        token = await _register(client, "rts_red_case")
+        portfolio_id, account_id = await _create_account(client, token, None)
+        response = await client.patch(
+            f"/api/v1/portfolios/{portfolio_id}/accounts/{account_id}",
+            json={"properties": {"SCHWAB_TOKEN_SERVICE_API_KEY": _TS_KEY, "Schwab_Token_Service_Api_Key": _TS_KEY + "2"}},
+            headers=_auth(token),
+        )
+        assert response.status_code == 422
+        assert _TS_KEY not in response.text
+        assert "[REDACTED]" in response.text
+
     async def test_other_validation_errors_are_unchanged(self, client: AsyncClient) -> None:
         token = await _register(client, "rts_red_o")
         response = await client.post("/api/v1/portfolios", json={"name": ""}, headers=_auth(token))
         assert response.status_code == 422
         assert response.json()["detail"][0]["type"]
+
+
+@pytest.mark.integration
+class TestEmptyUrlAndRetryAfter:
+    async def test_empty_url_and_key_are_accepted_for_local_accounts(self, client: AsyncClient) -> None:
+        token = await _register(client, "rts_empty_local")
+        _, account_id = await _create_account(
+            client, token, {"schwab_token_source": "local", "schwab_token_service_url": "", "schwab_token_service_api_key": ""}
+        )
+        assert account_id
+
+    async def test_empty_url_is_rejected_by_the_service_for_remote(self, client: AsyncClient) -> None:
+        token = await _register(client, "rts_empty_remote")
+        portfolio = await client.post("/api/v1/portfolios", json={"name": "P", "base_currency": "USD"}, headers=_auth(token))
+        response = await client.post(
+            f"/api/v1/portfolios/{portfolio.json()['data']['id']}/accounts",
+            json={"name": "S", "type": "schwab", "properties": {**_REMOTE_PROPS, "schwab_token_service_url": ""}},
+            headers=_auth(token),
+        )
+        assert response.status_code == 422
+        assert "schwab_token_service_url" in response.text
+
+    async def test_sync_503_carries_retry_after_from_rate_limit(self, client: AsyncClient, token_svc: Callable[..., list[httpx.Request]]) -> None:
+        def respond(request: httpx.Request) -> httpx.Response:
+            if request.method == "POST":
+                return httpx.Response(429, json={"code": "REFRESH_RATE_LIMITED"}, headers={"Retry-After": "7"})
+            return httpx.Response(200, json={"access_token": "t", "expires_at": _iso(1800), "refresh_token_expires_at": _iso(86400), "app_key": "k"})
+
+        token_svc(respond)
+        request = httpx.Request("GET", "https://api.schwabapi.test/accounts")
+        unauthorized = httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
+        token = await _register(client, "rts_retry")
+        _, account_id = await _create_account(client, token, _REMOTE_PROPS)
+        with patch("app.services.brokers.schwab.adapter.SchwabClient.get_account_numbers", new=AsyncMock(side_effect=unauthorized)):
+            response = await client.post(f"/api/v1/broker/sync/{account_id}", headers=_auth(token))
+        assert response.status_code == 503, response.text
+        assert response.headers["Retry-After"] == "7"

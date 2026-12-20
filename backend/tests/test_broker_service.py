@@ -1347,3 +1347,60 @@ class TestSchwabRemoteTokenSourceStatus:
 
         token_svc(timeout)
         assert (await self._status(_remote_account())).token_service_state == "unreachable"
+
+
+class TestSchwabRemoteTokenSourceReviewFixes:
+    """Status never crashes on a bad stored URL; remote guard precedes the OAuth mode check."""
+
+    @pytest.mark.unit
+    async def test_status_with_control_characters_in_stored_url_is_unreachable(self, token_svc: Any) -> None:
+        service = token_svc(lambda _r: pytest.fail("no request expected"))
+        account = _make_account(
+            AccountType.SCHWAB,
+            properties=[
+                _make_account_property("schwab_token_source", "encrypted-remote"),
+                _make_account_property("schwab_token_service_url", "encrypted-https://tokens.exa\x00mple.com"),
+                _make_account_property("schwab_token_service_api_key", f"encrypted-{_TS_KEY}"),
+            ],
+        )
+        svc = BrokerService(AsyncMock())
+        svc._schwab_oauth._account_repo = AsyncMock()
+        svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = account
+        status = await svc.get_schwab_status(account.id, account.user_id)
+        assert (status.connected, status.token_service_state) == (False, "unreachable")
+        assert service.requests == []
+
+    @pytest.mark.unit
+    async def test_complete_in_callback_mode_is_409_for_remote_account(self, token_svc: Any) -> None:
+        token_svc([])
+        svc = BrokerService(AsyncMock())
+        account = _remote_account()
+        svc._schwab_oauth._account_repo = AsyncMock()
+        svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = account
+        with patch("app.services.brokers.schwab.oauth.settings") as mock_settings:
+            mock_settings.schwab_oauth_mode = "callback"
+            with pytest.raises(SchwabTokenSourceRemoteError):
+                await svc.complete_schwab_connection(account.id, account.user_id, "https://127.0.0.1/?code=c&state=s")
+
+    @pytest.mark.unit
+    async def test_complete_in_callback_mode_keeps_404_for_unknown_account(self, token_svc: Any) -> None:
+        token_svc([])
+        svc = BrokerService(AsyncMock())
+        svc._schwab_oauth._account_repo = AsyncMock()
+        svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = None
+        with patch("app.services.brokers.schwab.oauth.settings") as mock_settings:
+            mock_settings.schwab_oauth_mode = "callback"
+            with pytest.raises(AccountNotFoundError):
+                await svc.complete_schwab_connection(uuid.uuid4(), uuid.uuid4(), "https://127.0.0.1/?code=c&state=s")
+
+    @pytest.mark.unit
+    async def test_complete_in_callback_mode_is_400_for_local_account(self, token_svc: Any) -> None:
+        token_svc([])
+        svc = BrokerService(AsyncMock())
+        account = _make_account(AccountType.SCHWAB)
+        svc._schwab_oauth._account_repo = AsyncMock()
+        svc._schwab_oauth._account_repo.get_by_id_with_properties.return_value = account
+        with patch("app.services.brokers.schwab.oauth.settings") as mock_settings:
+            mock_settings.schwab_oauth_mode = "callback"
+            with pytest.raises(ConfigurationError, match="only available in paste mode"):
+                await svc.complete_schwab_connection(account.id, account.user_id, "https://127.0.0.1/?code=c&state=s")
