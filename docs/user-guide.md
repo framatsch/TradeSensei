@@ -120,6 +120,28 @@ then sync it from the **Import** page. Leave the start date empty for the first
 sync (full history). See [`docs/snaptrade-setup.md`](snaptrade-setup.md) for the
 full setup, reconnect/unlink behavior and what is skipped.
 
+## Connect Schwab through a token service
+
+A Schwab account can get its access tokens in one of two ways:
+
+- **Local login** (default): you enter the App Key and App Secret of your Schwab app and click **Connect Schwab**. The login must be repeated every 7 days.
+- **Schwab token service**: an optional, external service holds the Schwab login and hands out short-lived access tokens. Trade Sensei stores no Schwab login for the account.
+
+To use a token service:
+
+1. Get the service URL and an API key from whoever runs the token service. The API key is created there for Trade Sensei.
+2. In **Settings**, open the Schwab account (or create one) and choose **Schwab token service** as the token source.
+3. Enter the **Token Service URL** and the **Token Service API Key**. The key uses the same show/hide control as the App Secret.
+4. Click **Test Connection**, save, then sync from the **Import** page.
+
+The Schwab section of the account dialog then shows the token source, the state of the token service and how many days the Schwab login stays valid. The **Connect Schwab** and **Disconnect** controls are hidden, because the login happens at the token service.
+
+**"Re-authorize Schwab at the token service."** The Schwab login at the token service expired. Log in again there. Then start the sync again; nothing else is needed in Trade Sensei.
+
+**Warning:** a local login for a Schwab app that a token service also manages revokes the token service's login and breaks every other client of that app. Use the local login only for an app that no token service manages. If you did it by mistake, log in at the token service again.
+
+**Switching back to local login:** choose **Local login** and save. App key, app secret and earlier local tokens were not deleted, so no new login is needed while the local login is still valid (7 days). Otherwise click **Connect Schwab** again.
+
 ## Import from other brokers
 
 Trade Sensei imports executions from any broker through the **Trade Sensei

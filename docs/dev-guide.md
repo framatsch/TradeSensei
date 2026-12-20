@@ -798,3 +798,27 @@ Schwab refresh tokens expire after 7 days.
 - If the refresh token is expired (meaning the user hasn't synced in >7 days), the backend raises a `ConfigurationError`.
 - The frontend surfaces this as a neutral prompt to "Reconnect" the account rather than a hard error.
 
+### 5. Optional external token service (`remote` token source)
+
+By default every Schwab account uses the local OAuth flow described above (`schwab_token_source` is `local` or missing). An account can instead be switched to `remote`: it then takes short-lived access tokens from an optional, external Schwab token service and stores no Schwab login of its own. Local mode needs no token service and no extra setting.
+
+The token source is an account property, handled like the other broker credentials (encrypted in `account_properties`, edited in the account dialogs, readable by the owner). The three keys exist in lowercase only; other casings are rejected with HTTP 422.
+
+| Account property | Meaning |
+|---|---|
+| `schwab_token_source` | `local` (default) or `remote` |
+| `schwab_token_service_url` | Base URL of the token service. Required for `remote`. |
+| `schwab_token_service_api_key` | API key of this client at the token service. Required for `remote`. |
+
+Three optional instance settings (environment variables) tune the client:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SCHWAB_TOKEN_SERVICE_APP_ID` | `default` | App identifier used in `/v1/schwab/apps/{app_id}/...` |
+| `SCHWAB_TOKEN_SERVICE_TIMEOUT_SECONDS` | `5` | Timeout of every token-service request |
+| `SCHWAB_TOKEN_REFRESH_MARGIN_SECONDS` | `120` | A cached token is renewed when fewer seconds remain. Must be below 300. |
+
+**URL rule.** `schwab_token_service_url` must use `https`. Plain `http` is accepted only for hosts ending in `.svc` or `.svc.cluster.local`. The URL must not contain user information, a query or a fragment. The rule is checked when the account is saved (HTTP 422) and before every request. The client does not follow redirects. There is no host allow-list; operators who expose an instance to untrusted users can restrict egress at the network level.
+
+**Behavior.** Tokens are kept in process memory only. A Schwab 401 triggers one forced refresh and one retry per sync or test. For remote accounts the local routes `authorize`, `complete` and `disconnect` answer HTTP 409 with `code` `SCHWAB_TOKEN_SOURCE_REMOTE`. A sync or connection test answers HTTP 409 with `code` `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED` when the token service needs a new Schwab login. Switching the source deletes nothing.
+
