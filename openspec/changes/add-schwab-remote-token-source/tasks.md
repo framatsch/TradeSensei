@@ -42,15 +42,15 @@
 
 ## 6. Frontend
 
-- [ ] 6.1 `frontend/components/settings/modals/BrokerAccountEditModal.tsx`: add the token-source switch for Schwab accounts; show `schwab_app_key`/`schwab_app_secret` for `local` and `schwab_token_service_url`/`schwab_token_service_api_key` for `remote`, using the existing `CREDENTIAL_FIELDS` inputs and show/hide control; always send `schwab_token_source` with the save and with Test Connection
-- [ ] 6.2 `frontend/components/settings/modals/BrokerAccountCreateModal.tsx`: the same switch and fields on create
-- [ ] 6.3 Add the hint text next to the switch: a local login for a Schwab app that a token service also manages revokes the token service's refresh token
-- [ ] 6.4 `frontend/components/settings/modals/SchwabConnectSection.tsx`: for `token_source` `remote` show the token source, the token-service state and the remaining days, and hide the Connect, paste-URL and Disconnect controls
-- [ ] 6.5 Show the message of a 409 `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED` in `frontend/components/imports/ImportForm.tsx` and in the Test Connection result, without the SnapTrade reconnect action
-- [ ] 6.6 Jest tests: field switching in both modals, save payload for both modes, remote status panel, hidden controls, re-authorization message
+- [x] 6.1 `frontend/components/settings/modals/BrokerAccountEditModal.tsx`: add the token-source switch for Schwab accounts; show `schwab_app_key`/`schwab_app_secret` for `local` and `schwab_token_service_url`/`schwab_token_service_api_key` for `remote`, using the existing `CREDENTIAL_FIELDS` inputs and show/hide control; always send `schwab_token_source` with the save and with Test Connection
+- [x] 6.2 `frontend/components/settings/modals/BrokerAccountCreateModal.tsx`: the same switch and fields on create
+- [x] 6.3 Add the hint text next to the switch: a local login for a Schwab app that a token service also manages revokes the token service's refresh token
+- [x] 6.4 `frontend/components/settings/modals/SchwabConnectSection.tsx`: for `token_source` `remote` show the token source, the token-service state and the remaining days, and hide the Connect, paste-URL and Disconnect controls
+- [x] 6.5 Show the message of a 409 `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED` in `frontend/components/imports/ImportForm.tsx` and in the Test Connection result, without the SnapTrade reconnect action
+- [x] 6.6 Jest tests: field switching in both modals, save payload for both modes, remote status panel, hidden controls, re-authorization message
 
 ## 7. Documentation and verification
 
-- [ ] 7.1 `docs/dev-guide.md`: the three new settings and the URL rule
-- [ ] 7.2 `docs/user-guide.md`: choosing the token source, where the API key comes from, the re-authorization message, the warning about local logins, and switching back to `local`
-- [ ] 7.3 Run `openspec validate add-schwab-remote-token-source --strict`, the backend tests, lint and type checks, and the frontend tests
+- [x] 7.1 `docs/dev-guide.md`: the three new settings and the URL rule
+- [x] 7.2 `docs/user-guide.md`: choosing the token source, where the API key comes from, the re-authorization message, the warning about local logins, and switching back to `local`
+- [x] 7.3 Run `openspec validate add-schwab-remote-token-source --strict`, the backend tests, lint and type checks, and the frontend tests
