@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.25.0] - 2026-12-20
+
+### Added
+- [backend] Optional Schwab token source `remote` per Schwab account (`add-schwab-remote-token-source`): an optional, external Schwab token service holds the Schwab login and hands out short-lived access tokens. The default stays `local`; local accounts work exactly as before and need no token service.
+- [backend] New account properties `schwab_token_source`, `schwab_token_service_url` and `schwab_token_service_api_key` (stored encrypted, never returned), plus the settings for the app identifier (default `default`), the renewal margin (default 120 s) and the request timeout. The URL must use `https`, except cluster-internal hosts ending in `.svc` or `.svc.cluster.local`.
+- [backend] Token cache with single-flight renewal, reuse of a still-valid token during short outages, a 10 s failure back-off, a `Retry-After` cooldown after HTTP 429 and one forced refresh plus retry when Schwab rejects a token.
+- [backend] The Schwab status endpoint reports the token source and, in remote mode, the token-service state. Local OAuth routes answer HTTP 409 for remote accounts.
+- [frontend] Token-source switch in the broker account dialogs (app key and secret for `local`, token-service URL and API key for `remote`), a remote status panel instead of the connect controls, and a dedicated message when the token service needs a new Schwab login.
+
+### Security
+- [backend] Validation errors redact all credential secrets (token-service key, Schwab app secret, IBKR Flex token, SnapTrade consumer key). A stored token-service key is only sent to the stored URL.
+
+### Docs
+- Developer and user guides describe the optional token service.
+
 ## [1.24.0] - 2026-12-14
 
 ### Added
