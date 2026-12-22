@@ -822,3 +822,36 @@ Three optional instance settings (environment variables) tune the client:
 
 **Behavior.** Tokens are kept in process memory only. A Schwab 401 triggers one forced refresh and one retry per sync or test. For remote accounts the local routes `authorize`, `complete` and `disconnect` answer HTTP 409 with `code` `SCHWAB_TOKEN_SOURCE_REMOTE`. A sync or connection test answers HTTP 409 with `code` `SCHWAB_TOKEN_SERVICE_REAUTH_REQUIRED` when the token service needs a new Schwab login. Switching the source deletes nothing.
 
+---
+
+## Scheduled Broker Sync
+
+Accounts whose broker adapter sets `supports_scheduled_sync = True` (`ibkr`, `schwab`, `snaptrade`) can run automatic daily syncs directly inside the backend without external cron jobs.
+
+### Per-account settings (`accounts.settings` JSONB)
+
+| Field | Default | Notes |
+|---|---|---|
+| `scheduled_sync_enabled` | `false` | Switching on runs a connection test; switching off pauses without a test and keeps the other fields. Unsupported brokers (`manual`, `generic`) return HTTP 422. |
+| `scheduled_sync_time` | `"07:00"` | Local wall-clock time in 24-hour `HH:MM` format. |
+| `scheduled_sync_weekdays` | `[0, 1, 2, 3, 4]` | `0` = Monday through `6` = Sunday (non-empty, sorted, no duplicates). |
+| `scheduled_sync_timezone` | `"UTC"` | Valid IANA time zone name sent by the browser when enabled. |
+| `scheduled_sync_lookback_days` | `7` | Past days fetched per run (`1–30`; UI offers `2`, `7`, `14`, `30`). |
+
+### Runtime & RLS
+
+- `app/services/scheduled_sync.py` runs inside the FastAPI lifespan and polls every 60 seconds.
+- A run is due on a selected weekday once its local scheduled time passed less than 60 minutes ago (including across midnight, using the scheduled day's weekday and `slot_date`). Missed days beyond 60 minutes are skipped and caught up by the next run's lookback (`max(lookback_days, days_since_last_success + 1)`, capped at 365 days).
+- Because `accounts`, `trades` and `broker_import_runs` enforce Row-Level Security on `app.current_user_id`, the scheduler lists active user IDs from `users` first and executes `SET LOCAL app.current_user_id` inside each transaction.
+- Runs are claimed atomically via the partial unique index on `broker_import_runs (account_id, slot_date)` for `trigger = 'scheduled'`, so multiple backend workers execute each day once.
+- Each run calls `BrokerService.sync_account()` with `overwrite_manually_edited=False` and both `days` and `from_date`, bounded to **10 minutes** (`SCHEDULED_SYNC_TIMEOUT_SECONDS = 600`). Failures are committed separately from rolled-back imports, redacted of account credentials and URL query secrets, and never retried automatically that day.
+- `AccountRead` exposes `last_sync_success` (with `trades_created` and `executions_created`) and `last_sync_error`. Any `running` row older than **30 minutes** (`SCHEDULED_SYNC_STALE_RUNNING_MINUTES = 30`) is reported as `"Interrupted"`.
+- Manual and scheduled imports serialize per account via `AccountRepository.lock_by_id()` inside `ImportService.import_trades()` and `fresh_start_import()`.
+
+### IBKR Flex client behavior
+
+- `FlexImportService` sends `period` as a clamped number of past days (`1–365`) rather than a `YYYYMMDD` date string.
+- Error code `1018` is handled as rate limiting (`RateLimitError`); `1019` means generation is still in progress and continues polling.
+- Polling runs every **10 seconds** for at most **6 attempts** (within IBKR's 10 req/min limit).
+- HTTP errors keep only the status code (never URLs or tokens), and the `httpx` and `httpcore` loggers are configured at `WARNING`.
+

@@ -92,7 +92,7 @@ class TestImportService:
         """import_trades should raise AccountNotFoundError when account is missing."""
         with (
             patch(
-                "app.services.import_service.AccountRepository.get_by_id",
+                "app.services.import_service.AccountRepository.lock_by_id",
                 new_callable=AsyncMock,
                 return_value=None,
             ),
@@ -152,7 +152,7 @@ class TestImportService:
 
         with (
             patch(
-                "app.services.import_service.AccountRepository.get_by_id",
+                "app.services.import_service.AccountRepository.lock_by_id",
                 new_callable=AsyncMock,
                 return_value=fake_account,
             ),
@@ -262,7 +262,7 @@ class TestImportService:
 
         with (
             patch(
-                "app.services.import_service.AccountRepository.get_by_id",
+                "app.services.import_service.AccountRepository.lock_by_id",
                 new_callable=AsyncMock,
                 return_value=fake_account,
             ),
@@ -396,7 +396,7 @@ class TestImportService:
 
         with (
             patch(
-                "app.services.import_service.AccountRepository.get_by_id",
+                "app.services.import_service.AccountRepository.lock_by_id",
                 new_callable=AsyncMock,
                 return_value=fake_account,
             ),
@@ -543,7 +543,7 @@ class TestImportService:
 
         with (
             patch(
-                "app.services.import_service.AccountRepository.get_by_id",
+                "app.services.import_service.AccountRepository.lock_by_id",
                 new_callable=AsyncMock,
                 return_value=fake_account,
             ),
@@ -705,7 +705,7 @@ class TestImportService:
         with ExitStack() as stack:
             common_async_patches = [
                 (
-                    "app.services.import_service.AccountRepository.get_by_id",
+                    "app.services.import_service.AccountRepository.lock_by_id",
                     fake_account,
                 ),
                 (
@@ -896,7 +896,7 @@ class TestImportService:
 
         with ExitStack() as stack:
             common_async_patches = [
-                ("app.services.import_service.AccountRepository.get_by_id", fake_account),
+                ("app.services.import_service.AccountRepository.lock_by_id", fake_account),
                 ("app.services.import_service.CorporateActionRepository.list_by_user", []),
                 ("app.services.import_service.TradeRepository.list_open_lots_by_user", []),
                 ("app.services.import_service.TradeRepository.list_orphaned_lots_by_user", []),
@@ -1045,7 +1045,7 @@ class TestImportService:
 
         with ExitStack() as stack:
             common_async_patches = [
-                ("app.services.import_service.AccountRepository.get_by_id", fake_account),
+                ("app.services.import_service.AccountRepository.lock_by_id", fake_account),
                 ("app.services.import_service.CorporateActionRepository.list_by_user", []),
                 ("app.services.import_service.TradeRepository.list_open_lots_by_user", []),
                 ("app.services.import_service.TradeRepository.list_orphaned_lots_by_user", []),
@@ -1127,7 +1127,7 @@ class TestImportService:
 
         with (
             patch(
-                "app.services.import_service.AccountRepository.get_by_id",
+                "app.services.import_service.AccountRepository.lock_by_id",
                 new_callable=AsyncMock,
                 return_value=fake_account,
             ),

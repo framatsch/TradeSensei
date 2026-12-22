@@ -138,6 +138,7 @@ async def test_blank_consumer_key_patch_keeps_stored_secret() -> None:
         update_settings=AsyncMock(),
     )
     service._repo = repo
+    service._run_repo = MagicMock(list_latest_runs_for_accounts=AsyncMock(return_value=[]))
 
     await service.update_account(
         account.id,

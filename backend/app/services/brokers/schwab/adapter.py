@@ -293,4 +293,5 @@ SCHWAB_ADAPTER = BrokerAdapter(
     account_binding=SchwabAccountBinding(),
     remote_sync=SchwabRemoteSync(),
     connection=SchwabConnection(),
+    supports_scheduled_sync=True,
 )

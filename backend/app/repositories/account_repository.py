@@ -21,8 +21,9 @@ logic lives here.
 import uuid
 from typing import Any
 
-from sqlalchemy import exists, select
+from sqlalchemy import bindparam, exists, func, select, text
 from sqlalchemy import update as sa_update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -110,11 +111,16 @@ class AccountRepository:
         user_id: uuid.UUID,
         portfolio_id: uuid.UUID | None,
     ) -> Account | None:
-        """Lock an owned account until transaction end and reload its properties."""
+        """Lock an owned account until transaction end and reload its properties.
+
+        Uses ``FOR NO KEY UPDATE``: callers still exclude each other, but rows
+        referencing the account (such as sync run records) can be inserted
+        concurrently. ``FOR UPDATE`` would deadlock two recorded manual syncs.
+        """
         stmt = select(Account).where(Account.id == account_id, Account.user_id == user_id)
         if portfolio_id is not None:
             stmt = stmt.where(Account.portfolio_id == portfolio_id)
-        result = await self._session.execute(stmt.with_for_update())
+        result = await self._session.execute(stmt.with_for_update(key_share=True))
         if result.scalar_one_or_none() is None:
             return None
         refreshed = await self._session.execute(stmt.options(selectinload(Account.properties)).execution_options(populate_existing=True))
@@ -239,6 +245,23 @@ class AccountRepository:
         existing = await self._session.scalar(select(Account.settings).where(Account.id == account_id, Account.user_id == user_id))
         merged: dict[str, Any] = {**(existing or {}), **updates}
         stmt = sa_update(Account).where(Account.id == account_id, Account.user_id == user_id).values(settings=merged)
+        await self._session.execute(stmt)
+        await self._session.flush()
+
+    async def set_settings_key(
+        self,
+        account_id: uuid.UUID,
+        user_id: uuid.UUID,
+        key: str,
+        value: Any,
+    ) -> None:
+        """Atomically update a single key inside ``accounts.settings`` JSONB."""
+        stmt = (
+            sa_update(Account)
+            .where(Account.id == account_id, Account.user_id == user_id)
+            .values(settings=func.coalesce(Account.settings, text("'{}'::jsonb")).op("||")(bindparam("settings_patch", {key: value}, type_=JSONB)))
+            .execution_options(synchronize_session=False)
+        )
         await self._session.execute(stmt)
         await self._session.flush()
 

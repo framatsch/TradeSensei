@@ -90,7 +90,9 @@ def service(mock_session: AsyncMock) -> AccountService:
     Returns:
         An :class:`AccountService` instance ready for testing.
     """
-    return AccountService(mock_session)
+    svc = AccountService(mock_session)
+    svc._run_repo.list_latest_runs_for_accounts = AsyncMock(return_value=[])  # type: ignore[method-assign]
+    return svc
 
 
 # ---------------------------------------------------------------------------

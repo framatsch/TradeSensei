@@ -17,7 +17,7 @@
 
 import { useEffect, useState, useId } from "react";
 import { useQueryClient, useMutation } from "@tanstack/react-query";
-import { X, Loader2, AlertTriangle, Trash2, Eye, EyeOff } from "lucide-react";
+import { X, Loader2, AlertTriangle, Trash2, Eye, EyeOff, ChevronDown, ChevronRight } from "lucide-react";
 import { toast } from "react-hot-toast";
 import { client } from "@/lib/api/client.gen";
 import { 
@@ -77,6 +77,26 @@ const INPUT_CLASS =
   "w-full px-3 py-2 bg-background border border-border rounded-md text-foreground text-sm focus:outline-none focus:ring-2 focus:ring-primary/50";
 const LABEL_CLASS = "block text-xs font-medium text-muted-foreground mb-1";
 
+const WEEKDAY_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0, label: "Mon" },
+  { value: 1, label: "Tue" },
+  { value: 2, label: "Wed" },
+  { value: 3, label: "Thu" },
+  { value: 4, label: "Fri" },
+  { value: 5, label: "Sat" },
+  { value: 6, label: "Sun" },
+];
+
+const LOOKBACK_OPTIONS = [2, 7, 14, 30] as const;
+
+function getBrowserTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
 interface Props {
   account: Account;
   onClose: () => void;
@@ -103,6 +123,23 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
 
   const [showClearTradesModal, setShowClearTradesModal] = useState(false);
   const { mutate: clearTrades, isPending: isClearing } = useClearAccountTrades();
+
+  const supportsScheduledSync = account.type === "ibkr" || account.type === "schwab" || account.type === "snaptrade";
+  const [scheduledSyncEnabled, setScheduledSyncEnabled] = useState(account.settings?.scheduled_sync_enabled ?? false);
+  const [scheduledSyncTime, setScheduledSyncTime] = useState(account.settings?.scheduled_sync_time ?? "07:00");
+  const [scheduledSyncWeekdays, setScheduledSyncWeekdays] = useState<number[]>(
+    account.settings?.scheduled_sync_weekdays?.length ? [...account.settings.scheduled_sync_weekdays] : [0, 1, 2, 3, 4],
+  );
+  const [scheduledSyncTimezone, setScheduledSyncTimezone] = useState(
+    account.settings?.scheduled_sync_timezone && account.settings.scheduled_sync_timezone !== "UTC"
+      ? account.settings.scheduled_sync_timezone
+      : getBrowserTimezone(),
+  );
+  const [scheduledSyncLookbackDays, setScheduledSyncLookbackDays] = useState(account.settings?.scheduled_sync_lookback_days ?? 7);
+  const [showAdvancedSync, setShowAdvancedSync] = useState(false);
+  const [scheduleDirty, setScheduleDirty] = useState(false);
+  const [testingScheduleSwitch, setTestingScheduleSwitch] = useState(false);
+  const [scheduleTestError, setScheduleTestError] = useState<string | null>(null);
 
   const uid = useId();
 
@@ -157,6 +194,15 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
       if (account.type !== "generic" && Object.keys(filledCredentials).length > 0) {
         payload.properties = filledCredentials;
       }
+      if (supportsScheduledSync && scheduleDirty) {
+        payload.settings = {
+          scheduled_sync_enabled: scheduledSyncEnabled,
+          scheduled_sync_time: scheduledSyncTime,
+          scheduled_sync_weekdays: scheduledSyncWeekdays,
+          scheduled_sync_timezone: scheduledSyncTimezone,
+          scheduled_sync_lookback_days: scheduledSyncLookbackDays,
+        };
+      }
 
       if (!portfolioId) throw new Error("Account must belong to a portfolio");
 
@@ -209,27 +255,30 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
       });
   };
 
+  const buildTestConnectionBody = () => {
+    const credValues = account.type === "schwab"
+      ? schwabCredentialPayload(credentials)
+      : account.type !== "manual"
+        ? Object.fromEntries(
+            Object.entries(credentials).filter(([, v]) => v.trim() !== "")
+          )
+        : {};
+    return {
+      type: account.type,
+      properties: Object.keys(credValues).length > 0 ? credValues : null,
+      account_id: account.id,
+    };
+  };
+
   const handleTestConnection = async () => {
     setTesting(true);
     setTestResult(null);
     setTestMessage("");
 
     try {
-      const credValues = account.type === "schwab"
-        ? schwabCredentialPayload(credentials)
-        : account.type !== "manual"
-          ? Object.fromEntries(
-              Object.entries(credentials).filter(([, v]) => v.trim() !== "")
-            )
-          : {};
-
       const { error: testErr } = await client.post<unknown, unknown, false>({
         url: `/api/v1/portfolios/${portfolioId}/accounts/test-connection`,
-        body: {
-          type: account.type,
-          properties: Object.keys(credValues).length > 0 ? credValues : null,
-          account_id: account.id,
-        },
+        body: buildTestConnectionBody(),
       });
 
       if (testErr) {
@@ -251,6 +300,49 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
     } finally {
       setTesting(false);
     }
+  };
+
+  const handleToggleScheduledSync = async () => {
+    if (scheduledSyncEnabled) {
+      // Pausing saves without running a connection test and retains schedule settings.
+      setScheduledSyncEnabled(false);
+      setScheduleTestError(null);
+      setScheduleDirty(true);
+      return;
+    }
+
+    setTestingScheduleSwitch(true);
+    setScheduleTestError(null);
+    try {
+      const { error: testErr } = await client.post<unknown, unknown, false>({
+        url: `/api/v1/portfolios/${portfolioId}/accounts/test-connection`,
+        body: buildTestConnectionBody(),
+      });
+      if (testErr) {
+        setScheduleTestError(extractApiError(testErr, "Connection test failed"));
+        return;
+      }
+      setScheduledSyncTimezone(getBrowserTimezone());
+      setScheduledSyncEnabled(true);
+      setScheduleDirty(true);
+    } catch {
+      setScheduleTestError("Connection test failed");
+    } finally {
+      setTestingScheduleSwitch(false);
+    }
+  };
+
+  const handleToggleWeekday = (day: number) => {
+    setScheduledSyncWeekdays((prev) => {
+      if (prev.includes(day)) {
+        if (prev.length === 1) {
+          return prev;
+        }
+        return prev.filter((item) => item !== day);
+      }
+      return [...prev, day].sort((a, b) => a - b);
+    });
+    setScheduleDirty(true);
   };
 
   const handleCredentialChange = (key: string, value: string) => {
@@ -305,7 +397,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
-      <div className="panel-float max-w-md w-full p-6 space-y-5 animate-in fade-in zoom-in duration-200">
+      <div className="panel-float max-w-md w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 animate-in fade-in zoom-in duration-200">
         <div className="flex items-center justify-between">
           <h3 className="text-lg font-semibold text-foreground">Edit Account</h3>
           <button
@@ -453,6 +545,128 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
             <p className="text-xs text-muted-foreground">
               Import Trade Sensei execution files in JSON or CSV format. No credentials or API sync required.
             </p>
+          )}
+
+          {supportsScheduledSync && (
+            <div className="panel-sub p-4 space-y-3" data-testid="scheduled-sync-section">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-foreground">Automatic Sync</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Runs once on each selected day without overriding manual edits.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={scheduledSyncEnabled}
+                  aria-label="Automatic Sync"
+                  disabled={testingScheduleSwitch}
+                  onClick={() => void handleToggleScheduledSync()}
+                  data-testid="scheduled-sync-switch"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors disabled:opacity-50 ${
+                    scheduledSyncEnabled ? "btn-selected" : "btn-secondary"
+                  }`}
+                >
+                  {testingScheduleSwitch && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  {scheduledSyncEnabled ? "On" : "Off"}
+                </button>
+              </div>
+
+              {scheduleTestError && (
+                <p className="text-xs text-danger surface-danger rounded-md px-2.5 py-1.5" data-testid="scheduled-sync-error">
+                  {scheduleTestError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor={`${uid}-sync-time`} className={LABEL_CLASS}>
+                    Time
+                  </label>
+                  <input
+                    id={`${uid}-sync-time`}
+                    type="time"
+                    value={scheduledSyncTime}
+                    onChange={(e) => {
+                      setScheduledSyncTime(e.target.value);
+                      setScheduleDirty(true);
+                    }}
+                    className={`${INPUT_CLASS} font-mono tabular-nums`}
+                    data-testid="scheduled-sync-time-input"
+                  />
+                </div>
+                <div>
+                  <span className={LABEL_CLASS}>Time zone</span>
+                  <p className="px-3 py-2 rounded-md border border-border bg-background text-xs font-mono text-muted-foreground truncate">
+                    {scheduledSyncTimezone}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <span className={LABEL_CLASS}>Weekdays</span>
+                <div className="flex flex-wrap gap-1.5" data-testid="scheduled-sync-weekdays">
+                  {WEEKDAY_OPTIONS.map((day) => {
+                    const selected = scheduledSyncWeekdays.includes(day.value);
+                    return (
+                      <button
+                        key={day.value}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => handleToggleWeekday(day.value)}
+                        data-testid={`scheduled-sync-weekday-${day.value}`}
+                        className={`px-2.5 py-1 text-xs rounded-full transition-colors ${
+                          selected ? "btn-selected" : "btn-secondary"
+                        }`}
+                      >
+                        {day.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-1 border-t border-border">
+                <button
+                  type="button"
+                  aria-expanded={showAdvancedSync}
+                  onClick={() => setShowAdvancedSync((prev) => !prev)}
+                  data-testid="scheduled-sync-advanced-toggle"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  {showAdvancedSync ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                  Advanced options
+                </button>
+                {showAdvancedSync && (
+                  <div className="mt-2.5 space-y-1.5" data-testid="scheduled-sync-advanced-panel">
+                    <span className={LABEL_CLASS}>Lookback period</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {LOOKBACK_OPTIONS.map((days) => {
+                        const selected = scheduledSyncLookbackDays === days;
+                        return (
+                          <button
+                            key={days}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => {
+                              setScheduledSyncLookbackDays(days);
+                              setScheduleDirty(true);
+                            }}
+                            data-testid={`scheduled-sync-lookback-${days}`}
+                            className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded-md transition-colors ${
+                              selected ? "btn-selected" : "btn-secondary"
+                            }`}
+                          >
+                            {days} days
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           )}
 
           <div className="border-t border-border pt-4 space-y-2">

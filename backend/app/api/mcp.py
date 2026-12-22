@@ -580,6 +580,11 @@ async def _handle_sync_trade_metadata(
                 )
                 await db.execute(insert_stmt)
 
+    if params.journal is not None or bool(params.taxonomy_ids) or bool(params.annotations):
+        await db.execute(
+            update(Trade).where(Trade.id.in_(owned_trade_ids), Trade.user_id == user_id).values(is_manually_edited=True),
+        )
+
     await db.flush()
 
     AuditEventService().create_audit_event(

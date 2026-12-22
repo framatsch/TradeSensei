@@ -22,12 +22,17 @@ import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
 
 import httpx
 
 from app.core.constants import (
     FLEX_API_VERSION,
     FLEX_BASE_URL,
+    FLEX_ERROR_CODE_IN_PROGRESS,
+    FLEX_ERROR_CODE_RATE_LIMIT,
+    FLEX_MAX_PERIOD_DAYS,
+    FLEX_MIN_PERIOD_DAYS,
     FLEX_POLL_INTERVAL_SECONDS,
     FLEX_POLL_MAX_ATTEMPTS,
 )
@@ -112,7 +117,7 @@ class FlexImportService:
 
         Raises:
             FlexAPIError: On any Flex API error.
-            RateLimitError: When IBKR rate-limits the request (error 1019).
+            RateLimitError: When IBKR rate-limits the request (error 1018).
         """
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             reference_code = await self._send_request(client, query_id, from_date)
@@ -148,7 +153,7 @@ class FlexImportService:
                 :func:`is_transient_send_request_error` on the message to
                 distinguish a temporary generation delay from a genuine
                 configuration problem.
-            RateLimitError: When IBKR responds with error code ``1019``.
+            RateLimitError: When IBKR responds with error code ``1018``.
         """
         base_params: dict[str, str] = {
             "t": self._token,
@@ -160,7 +165,7 @@ class FlexImportService:
 
         params = dict(base_params)
         if from_date:
-            params["period"] = from_date
+            params["period"] = str(_period_days_from_date(from_date))
         return await self._send_request_once(client=client, url=url, params=params)
 
     async def _send_request_once(
@@ -175,7 +180,7 @@ class FlexImportService:
             response = await client.get(url, params=params)
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise FlexAPIError(f"HTTP error sending Flex request: {exc}") from exc
+            raise FlexAPIError(_format_http_error("sending Flex request", exc)) from None
 
         try:
             root = ET.fromstring(response.text)
@@ -186,7 +191,7 @@ class FlexImportService:
         if status_elem is None or status_elem.text != "Success":
             error_code = _text(root.find("ErrorCode"))
             error_msg = _text(root.find("ErrorMessage")) or "Unknown error"
-            if error_code and "1019" in error_code:
+            if error_code and FLEX_ERROR_CODE_RATE_LIMIT in error_code:
                 wait_seconds = _parse_wait_time(error_msg)
                 raise RateLimitError(error_msg, wait_seconds)
             raise FlexAPIError(f"Flex SendRequest failed: {error_msg}")
@@ -235,7 +240,7 @@ class FlexImportService:
                 response = await client.get(url, params=params)
                 response.raise_for_status()
             except httpx.HTTPError as exc:
-                raise FlexAPIError(f"HTTP error polling Flex report: {exc}") from exc
+                raise FlexAPIError(_format_http_error("polling Flex report", exc)) from None
 
             try:
                 root = ET.fromstring(response.text)
@@ -252,9 +257,12 @@ class FlexImportService:
             code = _text(root.find("ErrorCode"))
             msg = _text(root.find("ErrorMessage")) or "Unknown"
 
-            if status == "Warn" and code and "1018" in code:
-                # 1018 = report still being generated, keep polling.
+            if code and FLEX_ERROR_CODE_IN_PROGRESS in code:
+                # 1019 = report still being generated, keep polling.
                 continue
+
+            if code and FLEX_ERROR_CODE_RATE_LIMIT in code:
+                raise RateLimitError(msg, _parse_wait_time(msg))
 
             raise FlexAPIError(f"Flex GetStatement error (status={status}): {msg}")
 
@@ -262,6 +270,23 @@ class FlexImportService:
 
 
 # ─── Module-level helpers ─────────────────────────────────────────────────────
+
+
+def _period_days_from_date(from_date: str) -> int:
+    """Convert a ``YYYYMMDD`` start date into a clamped day count for Flex ``period``."""
+    try:
+        start_date = datetime.strptime(from_date, "%Y%m%d").replace(tzinfo=UTC).date()
+    except ValueError:
+        raise FlexAPIError("Invalid Flex start date format; expected YYYYMMDD.") from None
+    elapsed_days = (datetime.now(UTC).date() - start_date).days
+    return max(FLEX_MIN_PERIOD_DAYS, min(FLEX_MAX_PERIOD_DAYS, elapsed_days))
+
+
+def _format_http_error(action: str, exc: httpx.HTTPError) -> str:
+    """Format an httpx error without including request URLs or query parameters."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP error {action} (status {exc.response.status_code})."
+    return f"HTTP error {action} ({type(exc).__name__})."
 
 
 def _text(elem: ET.Element | None) -> str | None:

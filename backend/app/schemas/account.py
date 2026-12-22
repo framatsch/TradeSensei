@@ -13,9 +13,11 @@
 
 """Pydantic DTOs for Account request and response shapes."""
 
+import re
 import uuid
 from decimal import Decimal
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -24,6 +26,12 @@ from app.core.constants import (
     ACCOUNT_NAME_MIN_LENGTH,
     ACCOUNT_NUMBER_MAX_LENGTH,
     GENERIC_ID_STRATEGY_KEY,
+    SCHEDULED_SYNC_DEFAULT_LOOKBACK_DAYS,
+    SCHEDULED_SYNC_DEFAULT_TIME,
+    SCHEDULED_SYNC_DEFAULT_TIMEZONE,
+    SCHEDULED_SYNC_DEFAULT_WEEKDAYS,
+    SCHEDULED_SYNC_MAX_LOOKBACK_DAYS,
+    SCHEDULED_SYNC_MIN_LOOKBACK_DAYS,
     SCHWAB_TOKEN_SERVICE_URL_KEY,
     SCHWAB_TOKEN_SOURCE_KEY,
     SCHWAB_TOKEN_SOURCE_PROPERTY_KEYS,
@@ -37,6 +45,8 @@ from app.services.brokers.schwab.token_service import validate_token_service_url
 # ── Import/sync settings per account ─────────────────────────────────────────
 
 FlexFromDatePreset = Literal["7d", "30d", "90d", "180d", "360d", "mtd", "ytd", "custom"]
+
+_TIME_HH_MM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
 class AccountSettings(BaseModel):
@@ -79,6 +89,32 @@ class AccountSettings(BaseModel):
         description="UTC timestamp of the last successful SnapTrade fetch. Maintained by the server.",
         examples=["2026-12-14T10:00:00Z", None],
     )
+    scheduled_sync_enabled: bool = Field(
+        default=False,
+        description="Enable automatic scheduled broker sync for this account.",
+    )
+    scheduled_sync_time: str = Field(
+        default=SCHEDULED_SYNC_DEFAULT_TIME,
+        description="Local wall-clock time (24-hour HH:MM) when scheduled sync runs.",
+        examples=["07:00"],
+    )
+    scheduled_sync_weekdays: list[int] = Field(
+        default_factory=lambda: list(SCHEDULED_SYNC_DEFAULT_WEEKDAYS),
+        description="Weekdays when scheduled sync runs (0=Monday .. 6=Sunday). Defaults to Monday–Friday.",
+        examples=[[0, 1, 2, 3, 4]],
+    )
+    scheduled_sync_timezone: str = Field(
+        default=SCHEDULED_SYNC_DEFAULT_TIMEZONE,
+        description="IANA time zone name used to evaluate scheduled_sync_time and weekdays.",
+        examples=["UTC", "Europe/Berlin", "America/New_York"],
+    )
+    scheduled_sync_lookback_days: int = Field(
+        default=SCHEDULED_SYNC_DEFAULT_LOOKBACK_DAYS,
+        ge=SCHEDULED_SYNC_MIN_LOOKBACK_DAYS,
+        le=SCHEDULED_SYNC_MAX_LOOKBACK_DAYS,
+        description="Number of past days fetched by scheduled sync (1–30).",
+        examples=[2, 7, 14, 30],
+    )
 
     @field_validator("flex_custom_from_date")
     @classmethod
@@ -88,6 +124,41 @@ class AccountSettings(BaseModel):
             return v
         if len(v) != 8 or not v.isdigit():
             raise ValueError("flex_custom_from_date must be in YYYYMMDD format.")
+        return v
+
+    @field_validator("scheduled_sync_time")
+    @classmethod
+    def validate_scheduled_sync_time(cls, v: str) -> str:
+        """Validate that the scheduled time uses 24-hour HH:MM format."""
+        if not _TIME_HH_MM_RE.match(v):
+            raise ValueError("scheduled_sync_time must be in HH:MM 24-hour format.")
+        return v
+
+    @field_validator("scheduled_sync_weekdays", mode="before")
+    @classmethod
+    def validate_scheduled_sync_weekdays(cls, v: Any) -> list[int]:
+        """Validate a non-empty, duplicate-free list of weekdays (0=Mon .. 6=Sun)."""
+        if not isinstance(v, list) or not v:
+            raise ValueError("scheduled_sync_weekdays must be a non-empty list of integers between 0 and 6.")
+        seen: set[int] = set()
+        for item in v:
+            if isinstance(item, bool) or not isinstance(item, int) or item < 0 or item > 6:
+                raise ValueError("scheduled_sync_weekdays entries must be integers between 0 and 6.")
+            if item in seen:
+                raise ValueError("scheduled_sync_weekdays must not contain duplicate weekdays.")
+            seen.add(item)
+        return sorted(seen)
+
+    @field_validator("scheduled_sync_timezone")
+    @classmethod
+    def validate_scheduled_sync_timezone(cls, v: str) -> str:
+        """Validate that the timezone string is a known IANA time zone name."""
+        if not v or v != v.strip() or v.startswith("/") or ".." in v:
+            raise ValueError("scheduled_sync_timezone must be a valid IANA time zone name.")
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            raise ValueError(f"Unknown IANA time zone: {v!r}.") from None
         return v
 
 
@@ -369,6 +440,33 @@ class AccountRead(BaseModel):
         default=None,
         description="Non-secret SnapTrade link metadata; null for other account types or when unlinked.",
     )
+    last_sync_success: "AccountSyncSuccessSummary | None" = Field(
+        default=None,
+        description="Newest successful manual or scheduled broker sync, or null if none.",
+    )
+    last_sync_error: "AccountSyncErrorSummary | None" = Field(
+        default=None,
+        description="Newest failed or interrupted (>30 min running) broker sync, or null if none.",
+    )
+
+
+class AccountSyncSuccessSummary(BaseModel):
+    """Summary of the latest successful broker sync for an account."""
+
+    trigger: Literal["scheduled", "manual"] = Field(..., description="Whether the run was scheduled or manual.")
+    started_at: AwareDatetime = Field(..., description="UTC timestamp when the sync started.")
+    finished_at: AwareDatetime = Field(..., description="UTC timestamp when the sync finished.")
+    trades_created: int = Field(..., ge=0, description="Number of new trades created by this sync.")
+    executions_created: int = Field(..., ge=0, description="Number of new executions inserted by this sync.")
+
+
+class AccountSyncErrorSummary(BaseModel):
+    """Summary of the latest failed or interrupted broker sync for an account."""
+
+    trigger: Literal["scheduled", "manual"] = Field(..., description="Whether the run was scheduled or manual.")
+    started_at: AwareDatetime = Field(..., description="UTC timestamp when the sync started.")
+    finished_at: AwareDatetime | None = Field(default=None, description="UTC timestamp when the sync failed, or null if interrupted.")
+    error_message: str = Field(..., description="Credential-free error summary.")
 
 
 class AccountCredentialsRead(BaseModel):

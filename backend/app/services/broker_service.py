@@ -19,25 +19,30 @@ Adapters only fetch broker payloads; every sync terminates in
 :meth:`ImportService.import_trades() <app.services.import_service.ImportService.import_trades>`.
 """
 
+import asyncio
 import logging
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import AccountNotFoundError, ConfigurationError
+from app.core.constants import SCHEDULED_SYNC_TIMEOUT_SECONDS
+from app.core.exceptions import AccountNotFoundError, ConfigurationError, UpstreamServiceUnavailableError
 from app.models.account import Account, AccountType
 from app.repositories.account_repository import AccountRepository
+from app.repositories.broker_import_run_repository import BrokerImportRunRepository
 from app.schemas.broker import (
     BrokerConnectionTestRequest,
     BrokerConnectionTestResult,
     BrokerStatusResponse,
     BrokerSyncResult,
 )
-from app.services.brokers.contracts import SyncWindow
+from app.services.brokers.contracts import BrokerAdapter, RemoteSyncCapability, SyncWindow
 from app.services.brokers.credentials import require_portfolio_id
 from app.services.brokers.registry import adapter_for_account_type
 from app.services.brokers.schwab.oauth import SchwabOAuth
 from app.services.import_service import ImportService
+from app.services.sync_error_redaction import collect_account_secrets, format_safe_sync_error
 
 logger = logging.getLogger(__name__)
 
@@ -54,16 +59,66 @@ class BrokerService:
             managed by the caller.
     """
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        record_manual_runs: bool = False,
+        sync_timeout_seconds: float = SCHEDULED_SYNC_TIMEOUT_SECONDS,
+    ) -> None:
         """Initialise with a database session.
 
         Args:
             session: The session to use for all operations within this
                 request lifecycle.
+            record_manual_runs: When ``True``, records a ``manual`` row in
+                ``broker_import_runs`` and commits failures separately from
+                any rolled-back import.
+            sync_timeout_seconds: Maximum duration allowed for a recorded
+                manual sync run before it is cancelled and marked failed.
         """
         self._session = session
         self._account_repo = AccountRepository(session)
+        self._run_repo = BrokerImportRunRepository(session)
         self._schwab_oauth = SchwabOAuth(session)
+        self._record_manual_runs = record_manual_runs
+        self._sync_timeout_seconds = sync_timeout_seconds
+        self.last_executions_created: int = 0
+
+    async def _sync_account_core(
+        self,
+        account: Account,
+        adapter: BrokerAdapter,
+        remote_sync: RemoteSyncCapability,
+        *,
+        days: int,
+        from_date: str | None,
+        overwrite_manually_edited: bool,
+    ) -> tuple[BrokerSyncResult, int]:
+        """Fetch payload via ``remote_sync`` and import it through ``ImportService``."""
+        payload = await remote_sync.fetch(account, SyncWindow(days=days, from_date=from_date), self._session)
+
+        result = await ImportService(self._session).import_trades(
+            content=payload.content,
+            filename=payload.filename,
+            broker=adapter.key,
+            portfolio_id=require_portfolio_id(account),
+            account_id=account.id,
+            user_id=account.user_id,
+            overwrite_manually_edited=overwrite_manually_edited,
+        )
+        executions_created = max(0, result.raw_transactions_created - result.raw_suppressed_skipped)
+        self.last_executions_created = executions_created
+        sync_result = BrokerSyncResult(
+            imported_count=result.trades_created,
+            skipped_count=result.trades_skipped,
+            errors=[w for w in result.warnings if not w.startswith("protected_")],
+            warnings=[w for w in result.warnings if w.startswith("protected_")],
+            trades_protected_reconciled=result.trades_protected_reconciled,
+            trades_protected_skipped=result.trades_protected_skipped,
+            activity_log=result.activity_log,
+        )
+        return sync_result, executions_created
 
     async def sync_account(
         self,
@@ -106,26 +161,71 @@ class BrokerService:
         if adapter is None or remote_sync is None:
             raise ConfigurationError(f"Account type {AccountType(account.type).value.upper()} does not support API sync.")
 
-        payload = await remote_sync.fetch(account, SyncWindow(days=days, from_date=from_date), self._session)
+        if not self._record_manual_runs:
+            sync_result, _ = await self._sync_account_core(
+                account,
+                adapter,
+                remote_sync,
+                days=days,
+                from_date=from_date,
+                overwrite_manually_edited=overwrite_manually_edited,
+            )
+            return sync_result
 
-        result = await ImportService(self._session).import_trades(
-            content=payload.content,
-            filename=payload.filename,
-            broker=adapter.key,
-            portfolio_id=require_portfolio_id(account),
-            account_id=account.id,
-            user_id=account.user_id,
-            overwrite_manually_edited=overwrite_manually_edited,
+        secrets = collect_account_secrets(account)
+        run = await self._run_repo.create_manual_run(account_id, user_id, started_at=datetime.now(UTC))
+        run_id = run.id
+        try:
+            async with self._session.begin_nested():
+                sync_result, executions_created = await asyncio.wait_for(
+                    self._sync_account_core(
+                        account,
+                        adapter,
+                        remote_sync,
+                        days=days,
+                        from_date=from_date,
+                        overwrite_manually_edited=overwrite_manually_edited,
+                    ),
+                    timeout=self._sync_timeout_seconds,
+                )
+        except TimeoutError as exc:
+            error_message = format_safe_sync_error(exc, secrets)
+            await self._run_repo.mark_failed(run_id, user_id, finished_at=datetime.now(UTC), error_message=error_message)
+            await self._session.commit()
+            logger.warning(
+                "broker_sync.failed trigger=manual account_id=%s user_id=%s error=%s",
+                account_id,
+                user_id,
+                error_message,
+            )
+            raise UpstreamServiceUnavailableError(error_message) from None
+        except Exception as exc:
+            error_message = format_safe_sync_error(exc, secrets)
+            await self._run_repo.mark_failed(run_id, user_id, finished_at=datetime.now(UTC), error_message=error_message)
+            await self._session.commit()
+            logger.warning(
+                "broker_sync.failed trigger=manual account_id=%s user_id=%s error=%s",
+                account_id,
+                user_id,
+                error_message,
+            )
+            raise
+
+        await self._run_repo.mark_success(
+            run_id,
+            user_id,
+            finished_at=datetime.now(UTC),
+            trades_created=sync_result.imported_count,
+            executions_created=executions_created,
         )
-        return BrokerSyncResult(
-            imported_count=result.trades_created,
-            skipped_count=result.trades_skipped,
-            errors=[w for w in result.warnings if not w.startswith("protected_")],
-            warnings=[w for w in result.warnings if w.startswith("protected_")],
-            trades_protected_reconciled=result.trades_protected_reconciled,
-            trades_protected_skipped=result.trades_protected_skipped,
-            activity_log=result.activity_log,
+        logger.info(
+            "broker_sync.completed trigger=manual account_id=%s user_id=%s trades_created=%d executions_created=%d",
+            account_id,
+            user_id,
+            sync_result.imported_count,
+            executions_created,
         )
+        return sync_result
 
     async def test_connection(
         self,

@@ -56,6 +56,11 @@ class UserRepository:
         result = await self._session.execute(select(User).where(User.id == user_id))
         return result.scalar_one_or_none()
 
+    async def list_active_user_ids(self) -> list[uuid.UUID]:
+        """Return UUIDs of all active users (``users`` has no RLS policy)."""
+        result = await self._session.execute(select(User.id).where(User.is_active.is_(True)).order_by(User.created_at.asc()))
+        return list(result.scalars().all())
+
     async def get_by_username(self, username: str) -> User | None:
         """Retrieve a single user by their username.
 

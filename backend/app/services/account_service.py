@@ -18,13 +18,16 @@ authenticated user for data isolation.
 """
 
 import uuid
-from typing import Any
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import (
     GENERIC_ID_STRATEGY_KEY,
     HIDDEN_CREDENTIAL_PROPERTY_KEYS,
+    SCHEDULED_SYNC_STALE_RUNNING_MINUTES,
     SCHWAB_TOKEN_SERVICE_API_KEY_KEY,
     SCHWAB_TOKEN_SERVICE_URL_KEY,
     SCHWAB_TOKEN_SOURCE_KEY,
@@ -40,7 +43,9 @@ from app.core.constants import (
 )
 from app.core.exceptions import AccountNotFoundError, ConfigurationError
 from app.models.account import Account, AccountType
+from app.models.broker_import_run import BrokerImportRun, BrokerImportRunStatus
 from app.repositories.account_repository import AccountRepository
+from app.repositories.broker_import_run_repository import BrokerImportRunRepository
 from app.repositories.broker_raw_transaction_repository import (
     BrokerRawTransactionRepository,
 )
@@ -52,12 +57,15 @@ from app.schemas.account import (
     AccountMetrics,
     AccountRead,
     AccountSettings,
+    AccountSyncErrorSummary,
+    AccountSyncSuccessSummary,
     AccountUpdate,
 )
 from app.schemas.common import CursorPage
 from app.schemas.imports import ClearTradesResult
 from app.schemas.snaptrade import SnapTradeLinkInfo
 from app.services.audit_service import AuditEventService, generate_request_id
+from app.services.brokers.registry import adapter_for_account_type
 from app.services.brokers.schwab.token_service import validate_token_service_url
 from app.utils.encryption import decrypt_token, encrypt_token
 
@@ -118,6 +126,25 @@ def _check_token_source(
         raise ConfigurationError(str(exc)) from exc
 
 
+def _check_scheduled_sync(
+    account_type: AccountType,
+    requested_settings: AccountSettings | None,
+    stored: Account | None,
+) -> None:
+    """Reject enabling scheduled sync on brokers that do not declare support."""
+    if requested_settings is not None and "scheduled_sync_enabled" in requested_settings.model_fields_set:
+        enabled = requested_settings.scheduled_sync_enabled
+    elif stored is not None and stored.settings:
+        enabled = bool(stored.settings.get("scheduled_sync_enabled", False))
+    else:
+        enabled = False
+    if not enabled:
+        return
+    adapter = adapter_for_account_type(account_type)
+    if adapter is None or not adapter.supports_scheduled_sync:
+        raise ConfigurationError("Scheduled sync is not supported for this broker.")
+
+
 def _snaptrade_link(account: Account) -> SnapTradeLinkInfo | None:
     snaptrade_account_id = read_property(account, SNAPTRADE_ACCOUNT_ID_KEY)
     authorization_id = read_property(account, SNAPTRADE_AUTHORIZATION_ID_KEY)
@@ -130,7 +157,57 @@ def _snaptrade_link(account: Account) -> SnapTradeLinkInfo | None:
     )
 
 
-def _build_account_read(account: Any, has_props: bool) -> AccountRead:
+def _summarize_runs(
+    runs: Sequence[BrokerImportRun],
+    now_utc: datetime,
+) -> dict[uuid.UUID, tuple[AccountSyncSuccessSummary | None, AccountSyncErrorSummary | None]]:
+    """Collapse latest run rows per account into last-success and last-error DTOs."""
+    successes: dict[uuid.UUID, AccountSyncSuccessSummary] = {}
+    errors: dict[uuid.UUID, AccountSyncErrorSummary] = {}
+    stale_cutoff = timedelta(minutes=SCHEDULED_SYNC_STALE_RUNNING_MINUTES)
+
+    for run in runs:
+        trigger = cast(Literal["scheduled", "manual"], run.trigger)
+        if run.status == BrokerImportRunStatus.SUCCESS.value:
+            successes[run.account_id] = AccountSyncSuccessSummary(
+                trigger=trigger,
+                started_at=run.started_at,
+                finished_at=run.finished_at or run.started_at,
+                trades_created=run.trades_created,
+                executions_created=run.executions_created,
+            )
+            continue
+
+        candidate: AccountSyncErrorSummary | None = None
+        if run.status == BrokerImportRunStatus.FAILED.value:
+            candidate = AccountSyncErrorSummary(
+                trigger=trigger,
+                started_at=run.started_at,
+                finished_at=run.finished_at,
+                error_message=run.error_message or "Sync failed.",
+            )
+        elif run.status == BrokerImportRunStatus.RUNNING.value and (now_utc - run.started_at) >= stale_cutoff:
+            candidate = AccountSyncErrorSummary(
+                trigger=trigger,
+                started_at=run.started_at,
+                finished_at=None,
+                error_message="Interrupted",
+            )
+
+        if candidate is not None:
+            current = errors.get(run.account_id)
+            if current is None or candidate.started_at > current.started_at:
+                errors[run.account_id] = candidate
+
+    account_ids = set(successes) | set(errors)
+    return {aid: (successes.get(aid), errors.get(aid)) for aid in account_ids}
+
+
+def _build_account_read(
+    account: Any,
+    has_props: bool,
+    run_summary: tuple[AccountSyncSuccessSummary | None, AccountSyncErrorSummary | None] = (None, None),
+) -> AccountRead:
     """Build an :class:`AccountRead` DTO from an ORM instance.
 
     Converts the raw JSONB ``settings`` dict to an :class:`AccountSettings`
@@ -160,6 +237,7 @@ def _build_account_read(account: Any, has_props: bool) -> AccountRead:
     portfolio = getattr(account, "portfolio", None)
     if portfolio is not None:
         item.portfolio_name = getattr(portfolio, "name", None)
+    item.last_sync_success, item.last_sync_error = run_summary
     return item
 
 
@@ -180,6 +258,7 @@ class AccountService:
             session: The session to use for all operations.
         """
         self._repo = AccountRepository(session)
+        self._run_repo = BrokerImportRunRepository(session)
         self._session = session
         self._trade_repo = TradeRepository(session)
         self._exec_repo = ExecutionRepository(session)
@@ -209,7 +288,9 @@ class AccountService:
         # TODO: Implement true cursor-based pagination — currently all accounts
         # are returned in a single page without any cursor filtering.
         accounts = await self._repo.list_by_user(user_id, portfolio_id)
-        items: list[AccountRead] = [_build_account_read(a, len(a.properties) > 0) for a in accounts]
+        runs = await self._run_repo.list_latest_runs_for_accounts([a.id for a in accounts], user_id)
+        summaries = _summarize_runs(runs, datetime.now(UTC))
+        items: list[AccountRead] = [_build_account_read(a, len(a.properties) > 0, summaries.get(a.id, (None, None))) for a in accounts]
         return CursorPage[AccountRead](
             items=items,
             next_cursor=None,
@@ -241,7 +322,9 @@ class AccountService:
         account = await self._repo.get_by_id(account_id, user_id, portfolio_id)
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found.")
-        return _build_account_read(account, len(account.properties) > 0)
+        runs = await self._run_repo.list_latest_runs_for_accounts([account.id], user_id)
+        summaries = _summarize_runs(runs, datetime.now(UTC))
+        return _build_account_read(account, len(account.properties) > 0, summaries.get(account.id, (None, None)))
 
     async def get_account_credentials(
         self,
@@ -297,6 +380,7 @@ class AccountService:
             newly created account.
         """
         _check_token_source(data.type, data.properties, None)
+        _check_scheduled_sync(data.type, data.settings, None)
         properties = data.properties
         if data.copy_credentials_from_account_id is not None:
             properties = await self._copy_snaptrade_credentials(data.copy_credentials_from_account_id, user_id)
@@ -318,7 +402,9 @@ class AccountService:
         refreshed = await self._repo.get_by_id(account.id, user_id)
         if refreshed is None:
             raise RuntimeError(f"Account {account.id} disappeared after creation/update.")
-        return _build_account_read(refreshed, len(refreshed.properties) > 0)
+        runs = await self._run_repo.list_latest_runs_for_accounts([refreshed.id], user_id)
+        summaries = _summarize_runs(runs, datetime.now(UTC))
+        return _build_account_read(refreshed, len(refreshed.properties) > 0, summaries.get(refreshed.id, (None, None)))
 
     async def _copy_snaptrade_credentials(self, source_id: uuid.UUID, user_id: uuid.UUID) -> dict[str, str]:
         """Return the decrypted SnapTrade credential pair of an owned source account.
@@ -380,6 +466,7 @@ class AccountService:
         if target_type == AccountType.SNAPTRADE and data.account_number is not None:
             raise ConfigurationError("SnapTrade accounts take their account number from the linked sub-account.")
         _check_token_source(target_type, data.properties, account)
+        _check_scheduled_sync(target_type, data.settings, account)
         properties_update = {key: value for key, value in (data.properties or {}).items() if key not in WRITE_ONLY_PROPERTY_KEYS or value.strip() != ""}
         updated = await self._repo.update(account, data)
         if properties_update:
@@ -399,7 +486,9 @@ class AccountService:
         refreshed = await self._repo.get_by_id(updated.id, user_id)
         if refreshed is None:
             raise RuntimeError(f"Account {updated.id} disappeared after creation/update.")
-        return _build_account_read(refreshed, len(refreshed.properties) > 0)
+        runs = await self._run_repo.list_latest_runs_for_accounts([refreshed.id], user_id)
+        summaries = _summarize_runs(runs, datetime.now(UTC))
+        return _build_account_read(refreshed, len(refreshed.properties) > 0, summaries.get(refreshed.id, (None, None)))
 
     async def delete_account(
         self,

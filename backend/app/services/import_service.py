@@ -276,7 +276,7 @@ class ImportService:
         portfolio_base_currency: str | None = None
         account = None
         if account_id is not None:
-            account = await self._account_repo.get_by_id(
+            account = await self._account_repo.lock_by_id(
                 account_id,
                 user_id,
                 portfolio_id,
@@ -1181,7 +1181,7 @@ class ImportService:
             AccountNotFoundError: If the account does not exist or does not
                 belong to ``user_id``.
         """
-        account = await self._account_repo.get_by_id(account_id, user_id, portfolio_id)
+        account = await self._account_repo.lock_by_id(account_id, user_id, portfolio_id)
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found for user {user_id}.")
 

@@ -341,7 +341,7 @@ class TestFlexSendRequestFallback:
 
     @pytest.mark.unit
     async def test_send_request_keeps_period_and_raises_on_non_transient_error(self) -> None:
-        """Non-transient SendRequest errors should be raised without period fallback."""
+        """Non-transient SendRequest errors should be raised and period sent as days."""
         from app.core.exceptions import FlexAPIError
         from app.services.flex_import_service import FlexImportService
 
@@ -349,6 +349,7 @@ class TestFlexSendRequestFallback:
 
         mock_client = AsyncMock()
         error = FlexAPIError("invalid query id")
+        from_date = (datetime.now(UTC).date() - timedelta(days=7)).strftime("%Y%m%d")
 
         with (
             patch.object(
@@ -361,7 +362,7 @@ class TestFlexSendRequestFallback:
             await svc._send_request(
                 client=mock_client,
                 query_id="query-1",
-                from_date="20260601",
+                from_date=from_date,
             )
 
         assert mock_send_once.await_count == 1
@@ -370,7 +371,7 @@ class TestFlexSendRequestFallback:
             "t": "token-1",
             "q": "query-1",
             "v": "3",
-            "period": "20260601",
+            "period": "7",
         }
 
     @pytest.mark.unit

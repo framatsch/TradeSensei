@@ -132,7 +132,7 @@ def _accountless_raw_pipeline(svc, trades):
 
 async def test_import_trades_raises_when_account_not_found():
     svc = _make_service()
-    svc._account_repo.get_by_id = AsyncMock(return_value=None)
+    svc._account_repo.lock_by_id = AsyncMock(return_value=None)
 
     with pytest.raises(AccountNotFoundError):
         await svc.import_trades(
@@ -147,7 +147,7 @@ async def test_import_trades_raises_when_account_not_found():
 
 async def test_import_trades_adds_currency_mismatch_warning():
     svc = _make_service()
-    svc._account_repo.get_by_id = AsyncMock(return_value=None)  # no account
+    svc._account_repo.lock_by_id = AsyncMock(return_value=None)  # no account
     svc._portfolio_repo.get_by_id = AsyncMock(return_value=_make_mock_portfolio(base_currency="USD"))
     svc._ca_repo.list_by_user = AsyncMock(return_value=[])
     svc._trade_repo.list_open_lots_by_user = AsyncMock(return_value=[])
@@ -193,7 +193,7 @@ async def test_import_trades_no_account_id_skips_account_lookup():
             user_id=_USER_ID,
         )
 
-    svc._account_repo.get_by_id.assert_not_called()
+    svc._account_repo.lock_by_id.assert_not_called()
     assert result.trades_created == 0
 
 
@@ -264,7 +264,7 @@ async def test_import_trades_accountless_failed_create_counted_as_skipped():
 async def test_zero_insert_self_heal_query_follows_adapter_policy(broker, content, self_heal_expected):
     """Only adapters with ``self_heal_pending_protected_close`` run the self-heal query."""
     svc = _make_service()
-    svc._account_repo.get_by_id = AsyncMock(return_value=_make_mock_account())
+    svc._account_repo.lock_by_id = AsyncMock(return_value=_make_mock_account())
     svc._portfolio_repo.get_by_id = AsyncMock(return_value=_make_mock_portfolio())
     svc._ca_repo.list_by_user = AsyncMock(return_value=[])
     svc._trade_repo.list_open_lots_by_user = AsyncMock(return_value=[])

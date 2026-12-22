@@ -117,4 +117,5 @@ IBKR_ADAPTER = BrokerAdapter(
     file_import=IBKRFileImport(),
     remote_sync=IBKRRemoteSync(),
     connection=IBKRConnection(),
+    supports_scheduled_sync=True,
 )

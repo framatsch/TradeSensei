@@ -369,7 +369,7 @@ async def test_fresh_start_deletes_and_reimports(mock_session: AsyncMock) -> Non
 
     # Mock repository calls
     svc._account_repo = AsyncMock()
-    svc._account_repo.get_by_id = AsyncMock(return_value=MagicMock(id=account_id))
+    svc._account_repo.lock_by_id = AsyncMock(return_value=MagicMock(id=account_id))
 
     svc._exec_repo = AsyncMock()
     svc._exec_repo.delete_all_for_account = AsyncMock(return_value=5)
@@ -439,7 +439,7 @@ async def test_fresh_start_rollback_on_import_error(mock_session: AsyncMock) -> 
     user_id = uuid.uuid4()
 
     svc._account_repo = AsyncMock()
-    svc._account_repo.get_by_id = AsyncMock(return_value=MagicMock(id=account_id))
+    svc._account_repo.lock_by_id = AsyncMock(return_value=MagicMock(id=account_id))
 
     svc._exec_repo = AsyncMock()
     svc._exec_repo.delete_all_for_account = AsyncMock(return_value=3)

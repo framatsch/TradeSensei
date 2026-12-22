@@ -81,6 +81,16 @@ def test_import_policy_flags() -> None:
     assert get_adapter(BrokerType.IBKR).policy.self_heal_pending_protected_close is False
 
 
+def test_supports_scheduled_sync_flags() -> None:
+    from app.services.brokers.contracts import BrokerAdapter, ImportPolicy
+
+    assert get_adapter(BrokerType.IBKR).supports_scheduled_sync is True
+    assert get_adapter(BrokerType.SCHWAB).supports_scheduled_sync is True
+    assert get_adapter(BrokerType.SNAPTRADE).supports_scheduled_sync is True
+    assert get_adapter(BrokerType.GENERIC).supports_scheduled_sync is False
+    assert BrokerAdapter(key=BrokerType.GENERIC, account_type=AccountType.GENERIC, policy=ImportPolicy()).supports_scheduled_sync is False
+
+
 def test_every_registered_file_adapter_returns_a_batch() -> None:
     """Guards against reintroducing a parser-specific fallback in the pipeline."""
     samples = {

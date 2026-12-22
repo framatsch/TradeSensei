@@ -34,7 +34,7 @@ def import_service():
     svc._ca_repo = AsyncMock()
     
     # Defaults
-    svc._account_repo.get_by_id.return_value = MagicMock(id=uuid.uuid4())
+    svc._account_repo.lock_by_id.return_value = MagicMock(id=uuid.uuid4())
     svc._portfolio_repo.get_by_id.return_value = MagicMock(base_currency="USD")
     svc._exec_repo.delete_split_children_for_account.return_value = 1
     svc._exec_repo.restore_split_parents_for_account.return_value = 1

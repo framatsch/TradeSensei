@@ -131,12 +131,12 @@ async def test_send_request_once_raises_on_invalid_xml():
         await svc._send_request_once(mock_client, "https://example.com", {})
 
 
-async def test_send_request_once_raises_rate_limit_on_1019():
+async def test_send_request_once_raises_rate_limit_on_1018():
     svc = _make_service()
 
     xml = """<FlexStatementResponse>
     <Status>Fail</Status>
-    <ErrorCode>1019</ErrorCode>
+    <ErrorCode>1018</ErrorCode>
     <ErrorMessage>Please try again in 15 minutes</ErrorMessage>
     </FlexStatementResponse>"""
 
@@ -151,6 +151,28 @@ async def test_send_request_once_raises_rate_limit_on_1019():
         await svc._send_request_once(mock_client, "https://example.com", {})
 
     assert exc_info.value.wait_seconds == 900  # 15 * 60
+
+
+async def test_send_request_once_does_not_treat_1019_as_rate_limit():
+    svc = _make_service()
+
+    xml = """<FlexStatementResponse>
+    <Status>Fail</Status>
+    <ErrorCode>1019</ErrorCode>
+    <ErrorMessage>Statement generation in progress</ErrorMessage>
+    </FlexStatementResponse>"""
+
+    mock_response = MagicMock()
+    mock_response.raise_for_status = MagicMock()
+    mock_response.text = xml
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=mock_response)
+
+    with pytest.raises(FlexAPIError, match="Statement generation in progress") as exc_info:
+        await svc._send_request_once(mock_client, "https://example.com", {})
+
+    assert not isinstance(exc_info.value, RateLimitError)
 
 
 async def test_send_request_once_raises_flex_api_error_on_failure():
@@ -234,7 +256,7 @@ async def test_poll_report_returns_xml_when_ready():
     assert "FlexQueryResponse" in result
 
 
-async def test_poll_report_raises_on_non_1018_error():
+async def test_poll_report_raises_on_non_1019_error():
     svc = _make_service()
 
     xml = """<FlexStatementResponse>
@@ -254,14 +276,62 @@ async def test_poll_report_raises_on_non_1018_error():
         await svc._poll_report(mock_client, "REF123")
 
 
-async def test_poll_report_raises_timeout_after_max_attempts():
-
+async def test_poll_report_continues_on_1019_and_respects_10s_interval():
     svc = _make_service()
 
-    # Return 1018 (still generating) every time
+    in_progress = MagicMock()
+    in_progress.raise_for_status = MagicMock()
+    in_progress.text = """<FlexStatementResponse>
+    <Status>Warn</Status>
+    <ErrorCode>1019</ErrorCode>
+    <ErrorMessage>Statement generation in progress</ErrorMessage>
+    </FlexStatementResponse>"""
+
+    ready = MagicMock()
+    ready.raise_for_status = MagicMock()
+    ready.text = """<FlexQueryResponse><FlexStatements><Trade/></FlexStatements></FlexQueryResponse>"""
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=[in_progress, ready])
+
+    with patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()) as mock_sleep:
+        result = await svc._poll_report(mock_client, "REF123")
+
+    assert "FlexQueryResponse" in result
+    assert mock_client.get.await_count == 2
+    assert [call.args[0] for call in mock_sleep.await_args_list] == [10, 10]
+
+
+async def test_poll_report_raises_rate_limit_on_1018():
+    svc = _make_service()
+
     xml = """<FlexStatementResponse>
     <Status>Warn</Status>
     <ErrorCode>1018</ErrorCode>
+    <ErrorMessage>Too many requests. Please try again in 5 minutes</ErrorMessage>
+    </FlexStatementResponse>"""
+
+    mock_response = MagicMock()
+    mock_response.raise_for_status = MagicMock()
+    mock_response.text = xml
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(return_value=mock_response)
+
+    with patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()), pytest.raises(RateLimitError) as exc_info:
+        await svc._poll_report(mock_client, "REF123")
+
+    assert exc_info.value.wait_seconds == 300
+    assert mock_client.get.await_count == 1
+
+
+async def test_poll_report_raises_timeout_after_max_attempts():
+    svc = _make_service()
+
+    # Return 1019 (still generating) every time
+    xml = """<FlexStatementResponse>
+    <Status>Warn</Status>
+    <ErrorCode>1019</ErrorCode>
     <ErrorMessage>Still generating</ErrorMessage>
     </FlexStatementResponse>"""
 
@@ -272,8 +342,100 @@ async def test_poll_report_raises_timeout_after_max_attempts():
     mock_client = AsyncMock()
     mock_client.get = AsyncMock(return_value=mock_response)
 
-    with patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()), pytest.raises(FlexAPIError, match="not ready after"):
+    with (
+        patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()) as mock_sleep,
+        pytest.raises(FlexAPIError, match="not ready after 6 polling attempts"),
+    ):
         await svc._poll_report(mock_client, "REF123")
+
+    assert mock_sleep.await_count == 6
+    assert all(call.args[0] == 10 for call in mock_sleep.await_args_list)
+
+
+@pytest.mark.parametrize(
+    ("days_ago", "expected_period"),
+    [
+        (7, "7"),
+        (400, "365"),
+        (0, "1"),
+        (-3, "1"),
+    ],
+)
+async def test_send_request_converts_from_date_to_clamped_period_days(days_ago: int, expected_period: str):
+    from datetime import UTC, datetime, timedelta
+
+    svc = _make_service()
+    mock_client = AsyncMock()
+    from_date = (datetime.now(UTC).date() - timedelta(days=days_ago)).strftime("%Y%m%d")
+
+    with patch.object(svc, "_send_request_once", new=AsyncMock(return_value="REF1")) as mock_once:
+        await svc._send_request(mock_client, "query-1", from_date)
+
+    params = mock_once.await_args.kwargs["params"]
+    assert params["period"] == expected_period
+
+
+async def test_send_request_omits_period_when_from_date_is_none():
+    svc = _make_service()
+    mock_client = AsyncMock()
+
+    with patch.object(svc, "_send_request_once", new=AsyncMock(return_value="REF1")) as mock_once:
+        await svc._send_request(mock_client, "query-1", None)
+
+    assert "period" not in mock_once.await_args.kwargs["params"]
+
+
+async def test_send_request_and_poll_strip_urls_and_tokens_from_http_errors():
+    import httpx
+
+    dummy_token = "DUMMY_FLEX_TOKEN_SECRET_999"
+    svc = _make_service()
+    svc._token = dummy_token
+
+    request = httpx.Request("GET", f"https://gdcdyn.interactivebrokers.com/Universal/servlet/FlexStatementService.SendRequest?t={dummy_token}&q=123")
+    response = httpx.Response(403, request=request)
+    status_error = httpx.HTTPStatusError("403 Forbidden", request=request, response=response)
+
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=status_error)
+
+    with pytest.raises(FlexAPIError) as send_exc:
+        await svc._send_request_once(mock_client, "https://example.com", {"t": dummy_token})
+    assert "403" in str(send_exc.value)
+    assert dummy_token not in str(send_exc.value)
+    assert "https://" not in str(send_exc.value)
+    assert send_exc.value.__cause__ is None
+
+    with patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()), pytest.raises(FlexAPIError) as poll_exc:
+        await svc._poll_report(mock_client, "REF123")
+    assert "403" in str(poll_exc.value)
+    assert dummy_token not in str(poll_exc.value)
+    assert "https://" not in str(poll_exc.value)
+    assert poll_exc.value.__cause__ is None
+
+    connect_error = httpx.ConnectError(f"failed connecting to https://example.com?t={dummy_token}", request=request)
+    mock_client.get = AsyncMock(side_effect=connect_error)
+    with pytest.raises(FlexAPIError) as conn_exc:
+        await svc._send_request_once(mock_client, "https://example.com", {"t": dummy_token})
+    assert dummy_token not in str(conn_exc.value)
+    assert "https://" not in str(conn_exc.value)
+    assert conn_exc.value.__cause__ is None
+
+
+async def test_configure_logging_sets_httpx_to_warning(caplog: pytest.LogCaptureFixture):
+    import logging
+
+    from app.core.logging import configure_uvicorn_logging
+
+    configure_uvicorn_logging()
+    httpx_logger = logging.getLogger("httpx")
+    assert httpx_logger.level == logging.WARNING
+
+    dummy_token = "DUMMY_FLEX_TOKEN_SECRET_999"
+    with caplog.at_level(logging.WARNING, logger="httpx"):
+        httpx_logger.info("HTTP Request: GET https://example.com?t=%s", dummy_token)
+
+    assert dummy_token not in caplog.text
 
 
 # ---------------------------------------------------------------------------

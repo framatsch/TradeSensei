@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [backend] Per-account scheduled broker sync (`add-scheduled-broker-sync`): `AccountSettings` gains `scheduled_sync_enabled` (default `false`), `scheduled_sync_time` (`07:00`), `scheduled_sync_weekdays` (Mon–Fri), `scheduled_sync_timezone` (IANA), and `scheduled_sync_lookback_days` (default `7`, range `1–30`). Unsupported brokers reject enabling with HTTP 422.
+- [backend] `BrokerAdapter.supports_scheduled_sync` (default `False`; `True` for `ibkr`, `schwab`, `snaptrade`) and an in-process scheduler loop (`app/services/scheduled_sync.py`) started in the FastAPI lifespan. Due checks use the scheduled local day (DST-safe, 60-minute missed-start window across midnight), catch up to the last success plus one day (max 365 days), run accounts sequentially with a 10-minute limit, and never use `overwrite_manually_edited`.
+- [backend] `broker_import_runs` table and RLS policy (`user_isolation`) recording manual and scheduled runs (`running`/`success`/`failed`), counts (`trades_created`, `executions_created`), and redacted errors separately from rolled-back imports.
+- [backend] `AccountRead` exposes `last_sync_success` and `last_sync_error` (reporting `running` rows older than 30 minutes as `"Interrupted"`).
+- [frontend] Automatic Sync controls in `BrokerAccountEditModal` (enable runs a connection test; pause saves without a test and keeps schedule settings; lookback sits under collapsed "Advanced options") and last sync status/error display in `PortfoliosBrokersHub`.
+
+### Fixed
+- [backend] `ImportService.import_trades()` and `fresh_start_import()` lock the account row via `AccountRepository.lock_by_id()` to prevent concurrent imports on the same account.
+- [backend] `SnapTradeRemoteSync` writes only `snaptrade_last_sync_at` via atomic JSONB merge (`AccountRepository.set_settings_key`) so concurrent schedule edits are preserved.
+- [backend] Mark trades as `is_manually_edited=True` across MCP `sync_trade_metadata`, bulk tagging, tag-only trade updates, and open-position metadata propagation, plus a one-off migration backfill for existing documented trades.
+- [backend] IBKR Flex client sends `period` as a clamped day count (`1–365`) instead of a `YYYYMMDD` date, fixes swapped error codes (`1018` rate limit, `1019` generation in progress), and polls every 10 s (max 6 attempts).
+
+### Security
+- [backend] IBKR Flex HTTP errors omit request URLs and tokens (status code only, error cause suppressed), `httpx`/`httpcore` loggers are raised to `WARNING`, and stored sync run errors redact account credential values and query-string secrets.
+
 ## [1.26.1] - 2026-12-20
 
 ### Fixed

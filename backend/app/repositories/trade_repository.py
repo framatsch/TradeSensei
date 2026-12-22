@@ -930,6 +930,9 @@ class TradeRepository:
                 )
             )
 
+        if taxonomy_ids:
+            await self._session.execute(sa_update(Trade).where(Trade.id.in_(owned_ids), Trade.user_id == user_id).values(is_manually_edited=True))
+
         await self._session.flush()
         return len(owned_ids)
 
@@ -1075,6 +1078,7 @@ class TradeRepository:
         compare_time = compare_updated_at or source_trade.updated_at
 
         if scalar_values:
+            scalar_values["is_manually_edited"] = True
             # Bulk UPDATE with last-write-wins guard: only touch siblings whose
             # updated_at is older than (or equal to) the source's updated_at.
             stmt = (
@@ -1100,6 +1104,11 @@ class TradeRepository:
             eligible = [s for s in siblings if s.id != source_trade.id and s.updated_at <= compare_time]
             for sibling in eligible:
                 await self._set_taxonomies(sibling, data.taxonomy_ids)
+                sibling.is_manually_edited = True
+            if eligible:
+                await self._session.execute(
+                    sa_update(Trade).where(Trade.id.in_([s.id for s in eligible]), Trade.user_id == user_id).values(is_manually_edited=True)
+                )
             await self._session.flush()
             # If scalar_values was empty (only taxonomy changed), set count from eligible.
             if not scalar_values:

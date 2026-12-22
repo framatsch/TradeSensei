@@ -181,11 +181,23 @@ FLEX_BASE_URL: str = "https://gdcdyn.interactivebrokers.com/Universal/servlet"
 FLEX_API_VERSION: str = "3"
 """IBKR Flex API version parameter value."""
 
-FLEX_POLL_INTERVAL_SECONDS: int = 2
-"""Delay between polling attempts for Flex report generation."""
+FLEX_POLL_INTERVAL_SECONDS: int = 10
+"""Delay between polling attempts for Flex report generation (within IBKR's 10 req/min limit)."""
 
-FLEX_POLL_MAX_ATTEMPTS: int = 10
+FLEX_POLL_MAX_ATTEMPTS: int = 6
 """Maximum number of polling attempts for Flex report readiness."""
+
+FLEX_MIN_PERIOD_DAYS: int = 1
+"""Minimum number of past days requested via the IBKR Flex ``period`` parameter."""
+
+FLEX_MAX_PERIOD_DAYS: int = 365
+"""Maximum number of past days requested via the IBKR Flex ``period`` parameter."""
+
+FLEX_ERROR_CODE_RATE_LIMIT: str = "1018"
+"""IBKR Flex error code indicating too many requests (rate limit)."""
+
+FLEX_ERROR_CODE_IN_PROGRESS: str = "1019"
+"""IBKR Flex error code indicating statement generation is still in progress."""
 
 SCREENSHOT_MAX_FILE_SIZE_MB: int = 20
 """Maximum file size in megabytes allowed for screenshot uploads."""
@@ -305,6 +317,44 @@ Passed to PostgreSQL as ``SET LOCAL statement_timeout`` so that an
 unexpectedly large account cannot hang the server indefinitely.  Configurable
 via the ``FRESH_START_TIMEOUT`` environment variable (integer seconds)."""
 
+# ─── Scheduled Broker Sync ────────────────────────────────────────────────────
+
+SCHEDULED_SYNC_DEFAULT_TIME: str = "07:00"
+"""Default local wall-clock time (HH:MM) for scheduled broker syncs."""
+
+SCHEDULED_SYNC_DEFAULT_WEEKDAYS: tuple[int, ...] = (0, 1, 2, 3, 4)
+"""Default scheduled weekdays (0=Monday through 4=Friday)."""
+
+SCHEDULED_SYNC_DEFAULT_TIMEZONE: str = "UTC"
+"""Default IANA time zone name for scheduled broker syncs."""
+
+SCHEDULED_SYNC_DEFAULT_LOOKBACK_DAYS: int = 7
+"""Default lookback window (days) for scheduled broker syncs."""
+
+SCHEDULED_SYNC_MIN_LOOKBACK_DAYS: int = 1
+"""Minimum configurable lookback window (days) for scheduled broker syncs."""
+
+SCHEDULED_SYNC_MAX_LOOKBACK_DAYS: int = 30
+"""Maximum configurable lookback window (days) for scheduled broker syncs."""
+
+SCHEDULED_SYNC_MAX_CATCHUP_DAYS: int = 365
+"""Maximum effective lookback (days) when catching up after an outage."""
+
+SCHEDULED_SYNC_MISSED_WINDOW_MINUTES: int = 60
+"""Maximum age (minutes) of a missed scheduled start that is still made up."""
+
+SCHEDULED_SYNC_POLL_INTERVAL_SECONDS: int = 60
+"""Interval (seconds) between scheduler due checks."""
+
+SCHEDULED_SYNC_TIMEOUT_SECONDS: int = 600
+"""Maximum wall-clock duration (seconds) for one broker sync run (10 minutes)."""
+
+SCHEDULED_SYNC_STALE_RUNNING_MINUTES: int = 30
+"""Age (minutes) after which a ``running`` row is reported as failed ("Interrupted")."""
+
+SCHEDULED_SYNC_ERROR_MAX_LENGTH: int = 500
+"""Maximum character length stored for a redacted sync error message."""
+
 # ─── Execution-Overwrite Protection ────────────────────────────────────────────
 
 PROTECTED_METADATA_COLUMNS: frozenset[str] = frozenset({"journal", "user_rating", "image_urls", "tradingview_link", "playbook_id"})
@@ -313,6 +363,9 @@ PROTECTED_METADATA_COLUMNS: frozenset[str] = frozenset({"journal", "user_rating"
 signals user-authored metadata edit (marks the trade protected). The import
 reconcile path must never write these columns — see
 `ImportService.import_trades`'s reconcile-before-skip branch."""
+PROTECTED_METADATA_UPDATE_FIELDS: frozenset[str] = PROTECTED_METADATA_COLUMNS | frozenset({"taxonomy_ids"})
+"""Request fields on ``TradeUpdate`` that represent user-authored metadata edits
+(including relation-backed ``taxonomy_ids``) and mark the trade protected."""
 GENERIC_FORMAT = "tradesensei.executions"
 GENERIC_VERSION = "1.0"
 GENERIC_ERROR_LIMIT = 200

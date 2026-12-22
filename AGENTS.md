@@ -189,6 +189,17 @@ Broker adapter contract (`backend/app/services/brokers/`)
 - `BrokerService.sync_account` resolves the adapter, lets `remote_sync.fetch()` return
   the unchanged payload, then calls `ImportService.import_trades()` with the adapter key.
   Reference: `IBKRRemoteSync` / `SchwabRemoteSync`.
+- **Scheduled sync:** `BrokerAdapter.supports_scheduled_sync` defaults to `False` (`True`
+  for `ibkr`, `schwab` and `snaptrade`; `False` for `generic`). An in-process loop in
+  `app/services/scheduled_sync.py` (started in `app/main.py` lifespan) polls every 60 s,
+  sets `app.current_user_id` per transaction for RLS, claims `(account_id, slot_date)` in
+  `broker_import_runs` (committed separately from the import), runs due accounts
+  sequentially via `BrokerService.sync_account()` with `overwrite_manually_edited=False`
+  and a 10-minute timeout, and stores credential-redacted errors. `ImportService.import_trades()`
+  and `fresh_start_import()` serialize concurrent imports per account via
+  `AccountRepository.lock_by_id()`. All metadata writers (including MCP `sync_trade_metadata`,
+  bulk tagging, tag-only updates and open-position metadata propagation) set
+  `is_manually_edited=True`.
 - Pure parsing stays in `app/utils/parsers/` (no DB, no HTTP); adapters live in
   `services/` because binding, sync and auth need the session or HTTP.
 
