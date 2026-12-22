@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.27.0] - 2026-12-22
+
 ### Added
 - [backend] Per-account scheduled broker sync (`add-scheduled-broker-sync`): `AccountSettings` gains `scheduled_sync_enabled` (default `false`), `scheduled_sync_time` (`07:00`), `scheduled_sync_weekdays` (Mon–Fri), `scheduled_sync_timezone` (IANA), and `scheduled_sync_lookback_days` (default `7`, range `1–30`). Unsupported brokers reject enabling with HTTP 422.
 - [backend] `BrokerAdapter.supports_scheduled_sync` (default `False`; `True` for `ibkr`, `schwab`, `snaptrade`) and an in-process scheduler loop (`app/services/scheduled_sync.py`) started in the FastAPI lifespan. Due checks use the scheduled local day (DST-safe, 60-minute missed-start window across midnight), catch up to the last success plus one day (max 365 days), run accounts sequentially with a 10-minute limit, and never use `overwrite_manually_edited`.
