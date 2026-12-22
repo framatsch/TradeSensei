@@ -30,4 +30,4 @@
 
 - [x] 5.1 Run ruff, `mypy --strict` and all tests; the golden master must pass unchanged.
 - [x] 5.2 Update `AGENTS.md`, `docs/dev-guide.md` and `CHANGELOG.md`.
-- [ ] 5.3 The user syncs the paper account by hand, checks journals, date range and the SPY put spread, then switches the automatic sync on.
+- [x] 5.3 Moved out of this change at the user's request: the user checks the sync by hand in production after the release. Not verified here; the last manual attempt failed with an expired Flex token.

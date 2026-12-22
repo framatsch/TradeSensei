@@ -17,11 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - [backend] `ImportService.import_trades()` and `fresh_start_import()` lock the account row via `AccountRepository.lock_by_id()` to prevent concurrent imports on the same account.
 - [backend] `SnapTradeRemoteSync` writes only `snaptrade_last_sync_at` via atomic JSONB merge (`AccountRepository.set_settings_key`) so concurrent schedule edits are preserved.
-- [backend] Mark trades as `is_manually_edited=True` across MCP `sync_trade_metadata`, bulk tagging, tag-only trade updates, and open-position metadata propagation, plus a one-off migration backfill for existing documented trades.
+- [backend] Mark trades as `is_manually_edited=True` across MCP `sync_trade_metadata` and `link_trade_playbook`, bulk tagging, tag-only trade updates, and open-position metadata propagation, plus a one-off migration backfill for existing documented trades.
 - [backend] IBKR Flex client sends `period` as a clamped day count (`1–365`) instead of a `YYYYMMDD` date, fixes swapped error codes (`1018` rate limit, `1019` generation in progress), and polls every 10 s (max 6 attempts).
+- [frontend] The broker account dialog no longer sends a Schwab token source when the stored credentials could not be loaded, and a failed manual sync refreshes the account status.
 
 ### Security
-- [backend] IBKR Flex HTTP errors omit request URLs and tokens (status code only, error cause suppressed), `httpx`/`httpcore` loggers are raised to `WARNING`, and stored sync run errors redact account credential values and query-string secrets.
+- [backend] IBKR Flex HTTP errors omit request URLs and tokens (status code only, error cause suppressed), `httpx`/`httpcore` loggers are raised to `WARNING`, and stored sync run errors and sync error responses redact account credential values and query-string secrets.
 
 ## [1.26.1] - 2026-12-20
 

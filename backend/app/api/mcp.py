@@ -1880,6 +1880,7 @@ async def _handle_link_trade_playbook(
         new_playbook_id = params.playbook_id
 
     trade.playbook_id = new_playbook_id
+    trade.is_manually_edited = True
     await db.flush()
 
     AuditEventService().create_audit_event(

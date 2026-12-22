@@ -23,9 +23,10 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.mcp import _handle_sync_trade_metadata
+from app.api.mcp import _handle_link_trade_playbook, _handle_sync_trade_metadata
 from app.models.account import Account, AccountType
 from app.models.annotation_definition import AnnotationDefinition
+from app.models.playbook import Playbook
 from app.models.portfolio import Portfolio
 from app.models.taxonomy import Taxonomy
 from app.models.trade import AssetClass, Direction, Trade
@@ -338,3 +339,29 @@ async def test_metadata_propagation_protects_sibling_trade_on_reimport(db_sessio
     assert kept_tax is not None
     tax_ids = list((await db_session.execute(select(TradeTaxonomy.taxonomy_id).where(TradeTaxonomy.trade_id == sibling_tax_id))).scalars().all())
     assert tax_ids == [taxonomy_id]
+
+
+async def test_mcp_link_trade_playbook_protects_trade_on_reimport(db_session: AsyncSession) -> None:
+    user, portfolio, account, _, _ = await _setup_context(db_session)
+    trade = await _import_initial_closed_trade(db_session, portfolio.id, account.id, user.id)
+    original_id = trade.id
+    playbook = Playbook(user_id=user.id, name=f"PB-{uuid.uuid4().hex[:8]}")
+    db_session.add(playbook)
+    await db_session.flush()
+    playbook_id = playbook.id
+
+    await _handle_link_trade_playbook(user.id, db_session, {"trade_id": str(original_id), "playbook_id": str(playbook_id)})
+    await ImportService(db_session).import_trades(
+        content=_WITH_EARLIER_EXEC_XML,
+        filename="rebuild.xml",
+        broker=BrokerType.IBKR,
+        portfolio_id=portfolio.id,
+        account_id=account.id,
+        user_id=user.id,
+        overwrite_manually_edited=False,
+    )
+
+    db_session.expire_all()
+    kept = await db_session.scalar(select(Trade).where(Trade.id == original_id))
+    assert kept is not None
+    assert kept.playbook_id == playbook_id

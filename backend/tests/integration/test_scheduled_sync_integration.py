@@ -27,7 +27,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.config import settings
-from app.core.exceptions import ConfigurationError
+from app.core.exceptions import ConfigurationError, UpstreamServiceUnavailableError
 from app.models.account import Account, AccountType
 from app.models.account_property import AccountProperty
 from app.models.broker_import_run import BrokerImportRun, BrokerImportRunStatus, BrokerImportRunTrigger
@@ -403,7 +403,7 @@ async def test_manual_sync_records_success_and_persists_failure_on_rollback(engi
         with (
             patch.object(IBKRRemoteSync, "fetch", new=AsyncMock(return_value=FetchedPayload(content=_IBKR_XML, filename="x.xml"))),
             patch.object(ImportService, "import_trades", _fail),
-            pytest.raises(ConfigurationError),
+            pytest.raises(ConfigurationError) as sync_error,
         ):
             async with sf() as session:
                 await _set_rls(session, user_id)
@@ -424,6 +424,7 @@ async def test_manual_sync_records_success_and_persists_failure_on_rollback(engi
         assert runs[1].trigger == BrokerImportRunTrigger.MANUAL.value
         assert runs[1].status == BrokerImportRunStatus.FAILED.value
         assert runs[1].error_message is not None and dummy_secret not in runs[1].error_message
+        assert str(sync_error.value) == "Failed with [REDACTED]"
     finally:
         await _cleanup_users(sf, user_id)
 
@@ -580,5 +581,88 @@ async def test_two_manual_syncs_of_one_account_do_not_deadlock(engine: object, s
             results = await asyncio.wait_for(asyncio.gather(_sync(), _sync()), timeout=30)
 
         assert sorted(result.imported_count for result in results) == [0, 1]
+    finally:
+        await _cleanup_users(sf, user_id)
+
+
+async def _run_rows(sf: async_sessionmaker[AsyncSession], user_id: uuid.UUID) -> dict[uuid.UUID, BrokerImportRun]:
+    async with sf() as session:
+        await _set_rls(session, user_id)
+        return {run.account_id: run for run in (await session.execute(select(BrokerImportRun).where(BrokerImportRun.user_id == user_id))).scalars()}
+
+
+async def test_timeout_while_waiting_for_the_account_lock_is_recorded(engine: object, setup_database: None) -> None:
+    """The timeout cancels a real database call, for a scheduled and for a manual run."""
+    del setup_database
+    assert isinstance(engine, AsyncEngine)
+    sf = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    user_id, portfolio_id = await _seed_user(sf)
+    try:
+        now = datetime(2026, 12, 22, 7, 5, tzinfo=UTC)
+        scheduled_id = await _seed_account(sf, user_id, portfolio_id, AccountType.IBKR, _enabled_settings(), name="A locked")
+        next_id = await _seed_account(sf, user_id, portfolio_id, AccountType.IBKR, _enabled_settings(), name="B free")
+        manual_id = await _seed_account(sf, user_id, portfolio_id, AccountType.IBKR, {}, name="C manual")
+        async with sf() as blocker:
+            await _set_rls(blocker, user_id)
+            await blocker.execute(select(Account.id).where(Account.id.in_([scheduled_id, manual_id])).with_for_update(key_share=True))
+            with patch.object(IBKRRemoteSync, "fetch", new=AsyncMock(return_value=FetchedPayload(content=_IBKR_XML, filename="x.xml"))):
+                assert await run_scheduler_tick(sf, now_utc=now, timeout_seconds=1.5) == 2
+                async with sf() as session:
+                    await _set_rls(session, user_id)
+                    service = BrokerService(session, record_manual_runs=True, sync_timeout_seconds=0.5)
+                    with pytest.raises(UpstreamServiceUnavailableError, match="timed out"):
+                        await service.sync_account(manual_id, user_id, days=7)
+        rows = await _run_rows(sf, user_id)
+        assert rows[scheduled_id].status == BrokerImportRunStatus.FAILED.value
+        assert rows[next_id].status == BrokerImportRunStatus.SUCCESS.value
+        assert rows[manual_id].status == BrokerImportRunStatus.FAILED.value
+    finally:
+        await _cleanup_users(sf, user_id)
+
+
+async def test_running_manual_sync_is_visible_before_the_broker_answers(engine: object, setup_database: None) -> None:
+    del setup_database
+    assert isinstance(engine, AsyncEngine)
+    sf = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    user_id, portfolio_id = await _seed_user(sf)
+    try:
+        account_id = await _seed_account(sf, user_id, portfolio_id, AccountType.IBKR, {})
+        seen: list[str] = []
+
+        async def _fetch(*args: Any, **kwargs: Any) -> FetchedPayload:
+            seen.append((await _run_rows(sf, user_id))[account_id].status)
+            return FetchedPayload(content=_IBKR_XML, filename="x.xml")
+
+        with patch.object(IBKRRemoteSync, "fetch", new=_fetch):
+            async with sf() as session:
+                await _set_rls(session, user_id)
+                await BrokerService(session, record_manual_runs=True).sync_account(account_id, user_id, days=7)
+                await session.commit()
+        assert seen == [BrokerImportRunStatus.RUNNING.value]
+    finally:
+        await _cleanup_users(sf, user_id)
+
+
+async def test_account_paused_during_the_tick_is_not_synced(engine: object, setup_database: None) -> None:
+    del setup_database
+    assert isinstance(engine, AsyncEngine)
+    sf = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    user_id, portfolio_id = await _seed_user(sf)
+    try:
+        ids = [await _seed_account(sf, user_id, portfolio_id, AccountType.IBKR, _enabled_settings(), name=name) for name in ("A", "B")]
+        synced: list[uuid.UUID] = []
+
+        async def _sync_and_pause_other(self: BrokerService, **kwargs: Any) -> BrokerSyncResult:
+            synced.append(kwargs["account_id"])
+            other = next(account_id for account_id in ids if account_id != kwargs["account_id"])
+            async with sf() as session:
+                await _set_rls(session, user_id)
+                paused = AccountUpdate(settings=AccountSettings(scheduled_sync_enabled=False))
+                await AccountService(session).update_account(other, paused, user_id, portfolio_id)
+            return BrokerSyncResult(imported_count=0, skipped_count=0, errors=[])
+
+        with patch.object(BrokerService, "sync_account", _sync_and_pause_other):
+            assert await run_scheduler_tick(sf, now_utc=datetime(2026, 12, 22, 7, 5, tzinfo=UTC)) == 1
+        assert len(synced) == 1
     finally:
         await _cleanup_users(sf, user_id)

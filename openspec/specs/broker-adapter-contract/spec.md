@@ -81,3 +81,10 @@ The refactor SHALL NOT change observable import results. A golden-master suite c
 - **WHEN** a fixture is re-imported after metadata (notes, tags, playbook) was attached to an open and a closed trade
 - **THEN** protection outcomes reported in `ImportResult` and the persisted metadata SHALL be identical to the pre-refactor behavior
 
+### Requirement: Adapters declare support for scheduled sync
+Each broker adapter SHALL declare whether its remote sync can run on a schedule. The default SHALL be no. The scheduler SHALL rely only on this declaration and SHALL NOT branch on a broker.
+
+#### Scenario: Existing brokers
+- **WHEN** the registry is inspected
+- **THEN** `ibkr`, `schwab` and `snaptrade` SHALL support scheduled sync and `generic` SHALL NOT
+

@@ -97,9 +97,11 @@ async def test_migration_marks_only_documented_trades_as_protected(db_session: A
     t_tax = _new_trade(user.id, account.id, "TAGS")
     t_ann = _new_trade(user.id, account.id, "ANNS")
     t_note = _new_trade(user.id, account.id, "NOTE")
+    t_rating = _new_trade(user.id, account.id, "RATE", user_rating=4)
+    t_link = _new_trade(user.id, account.id, "LINK", tradingview_link="https://www.tradingview.com/x/test/")
     t_plain = _new_trade(user.id, account.id, "PLIN", journal="   ", image_urls=[])
 
-    db_session.add_all([t_journal, t_playbook, t_image, t_tax, t_ann, t_note, t_plain])
+    db_session.add_all([t_journal, t_playbook, t_image, t_tax, t_ann, t_note, t_rating, t_link, t_plain])
     await db_session.flush()
 
     db_session.add(TradeTaxonomy(trade_id=t_tax.id, taxonomy_id=taxonomy.id))
@@ -107,7 +109,7 @@ async def test_migration_marks_only_documented_trades_as_protected(db_session: A
     db_session.add(TradeNote(trade_id=t_note.id, user_id=user.id, content="Post-trade note"))
     await db_session.flush()
 
-    expected_protected = {t_journal.id, t_playbook.id, t_image.id, t_tax.id, t_ann.id, t_note.id}
+    expected_protected = {t_journal.id, t_playbook.id, t_image.id, t_tax.id, t_ann.id, t_note.id, t_rating.id, t_link.id}
     plain_id = t_plain.id
 
     await db_session.execute(text(_load_backfill_sql()))

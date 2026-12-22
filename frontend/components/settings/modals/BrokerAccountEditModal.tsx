@@ -107,6 +107,8 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
   const [name, setName] = useState(account.name);
   const [accountNumber, setAccountNumber] = useState(account.account_number ?? "");
   const [credentials, setCredentials] = useState<Record<string, string>>({});
+  // Until loaded, `credentials` is empty and a Schwab payload would fall back to the local token source.
+  const [credentialsLoaded, setCredentialsLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<"success" | "error" | null>(null);
   const [testMessage, setTestMessage] = useState("");
@@ -172,6 +174,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
         Object.entries(data.data.properties).map(([key, value]) => [key.toLowerCase(), value as string])
       );
       setCredentials(normalized);
+      setCredentialsLoaded(true);
     };
 
     void loadCredentials();
@@ -181,10 +184,14 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
     };
   }, [account.id, account.type, portfolioId]);
 
+  // Sends nothing for Schwab when the stored values are unknown and the user entered none.
+  const editedSchwabCredentials = (): Record<string, string> =>
+    credentialsLoaded || Object.keys(credentials).length > 0 ? schwabCredentialPayload(credentials) : {};
+
   const updateMutation = useMutation({
     mutationFn: async () => {
       const filledCredentials = account.type === "schwab"
-        ? schwabCredentialPayload(credentials)
+        ? editedSchwabCredentials()
         : Object.fromEntries(Object.entries(credentials).filter(([, v]) => v.trim() !== ""));
       // SnapTrade takes the account number from the linked sub-account; never send it.
       const payload: AccountUpdate =
@@ -257,7 +264,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
 
   const buildTestConnectionBody = () => {
     const credValues = account.type === "schwab"
-      ? schwabCredentialPayload(credentials)
+      ? editedSchwabCredentials()
       : account.type !== "manual"
         ? Object.fromEntries(
             Object.entries(credentials).filter(([, v]) => v.trim() !== "")
@@ -392,7 +399,7 @@ export function BrokerAccountEditModal({ account, onClose }: Props) {
     ? schwabFieldsFor(schwabTokenSource)
     : account.type !== "manual" ? CREDENTIAL_FIELDS[account.type] : null;
   const brokerBadge = BROKER_TYPE_BADGES[account.type] || BROKER_TYPE_BADGES.manual;
-  const canSubmit = name.trim().length > 0 && !updateMutation.isPending;
+  const canSubmit = name.trim().length > 0 && scheduledSyncTime !== "" && !testingScheduleSwitch && !updateMutation.isPending;
   const canDelete = confirmName.trim() === account.name && !deleteMutation.isPending;
 
   return (

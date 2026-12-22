@@ -178,6 +178,10 @@ async def _execute_due_account(
     # Claim session: unique index guarantees exactly one worker runs this slot.
     async with session_factory() as claim_session:
         await _set_rls_user(claim_session, item.user_id)
+        # Earlier accounts of this tick may have taken minutes; respect a pause made meanwhile.
+        account = await AccountRepository(claim_session).get_by_id(item.account_id, item.user_id)
+        if account is None or not account.is_active or not (account.settings or {}).get("scheduled_sync_enabled"):
+            return False
         claimed = await BrokerImportRunRepository(claim_session).claim_scheduled_run(
             account_id=item.account_id,
             user_id=item.user_id,
@@ -194,8 +198,9 @@ async def _execute_due_account(
     error_message: str | None = None
 
     # Sync session: isolated from the run row so a rolled-back import keeps its failure record.
-    async with session_factory() as sync_session:
-        try:
+    # Leaving the context rolls back; the outer try also covers a connection lost by a timeout.
+    try:
+        async with session_factory() as sync_session:
             await _set_rls_user(sync_session, item.user_id)
             broker_service = BrokerService(sync_session)
             result = await asyncio.wait_for(
@@ -211,12 +216,8 @@ async def _execute_due_account(
             trades_created = result.imported_count
             executions_created = broker_service.last_executions_created
             await sync_session.commit()
-        except asyncio.CancelledError:
-            await sync_session.rollback()
-            raise
-        except Exception as exc:  # noqa: BLE001  # one failing account must not stop other scheduled accounts
-            await sync_session.rollback()
-            error_message = format_safe_sync_error(exc, item.secrets)
+    except Exception as exc:  # noqa: BLE001  # one failing account must not stop other scheduled accounts
+        error_message = format_safe_sync_error(exc, item.secrets)
 
     # Outcome session: commits success/failed state separately from the import transaction.
     async with session_factory() as outcome_session:
@@ -263,16 +264,24 @@ async def run_scheduler_tick(
     timeout_seconds: float = SCHEDULED_SYNC_TIMEOUT_SECONDS,
 ) -> int:
     """Check all active users for due scheduled syncs and run them sequentially."""
-    tick_time = (now_utc or datetime.now(UTC)).astimezone(UTC)
     async with session_factory() as session:
         user_ids = await UserRepository(session).list_active_user_ids()
 
     executed = 0
     for user_id in user_ids:
-        due_items = await _collect_due_accounts_for_user(session_factory, user_id, tick_time)
+        # Runs can take minutes, so the time is read again for every user and account.
+        try:
+            due_items = await _collect_due_accounts_for_user(session_factory, user_id, now_utc or datetime.now(UTC))
+        except Exception:  # noqa: BLE001  # one user's data must not stop the others
+            logger.exception("scheduled_sync.collect_error user_id=%s", user_id)
+            continue
         for item in due_items:
-            if await _execute_due_account(session_factory, item, now_utc=tick_time, timeout_seconds=timeout_seconds):
-                executed += 1
+            try:
+                ran = await _execute_due_account(session_factory, item, now_utc=now_utc or datetime.now(UTC), timeout_seconds=timeout_seconds)
+            except Exception:  # noqa: BLE001  # one failing account must not stop other scheduled accounts
+                logger.exception("scheduled_sync.account_error account_id=%s", item.account_id)
+                continue
+            executed += int(ran)
     return executed
 
 

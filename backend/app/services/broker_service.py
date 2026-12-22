@@ -24,6 +24,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import SCHEDULED_SYNC_TIMEOUT_SECONDS
@@ -42,7 +43,7 @@ from app.services.brokers.credentials import require_portfolio_id
 from app.services.brokers.registry import adapter_for_account_type
 from app.services.brokers.schwab.oauth import SchwabOAuth
 from app.services.import_service import ImportService
-from app.services.sync_error_redaction import collect_account_secrets, format_safe_sync_error
+from app.services.sync_error_redaction import collect_account_secrets, format_safe_sync_error, redact_exception
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +73,8 @@ class BrokerService:
             session: The session to use for all operations within this
                 request lifecycle.
             record_manual_runs: When ``True``, records a ``manual`` row in
-                ``broker_import_runs`` and commits failures separately from
-                any rolled-back import.
+                ``broker_import_runs``, committed before the broker is called
+                and separately from any rolled-back import.
             sync_timeout_seconds: Maximum duration allowed for a recorded
                 manual sync run before it is cancelled and marked failed.
         """
@@ -175,40 +176,28 @@ class BrokerService:
         secrets = collect_account_secrets(account)
         run = await self._run_repo.create_manual_run(account_id, user_id, started_at=datetime.now(UTC))
         run_id = run.id
+        # Committed before the fetch: an interrupted sync stays visible, and no
+        # transaction or lock on the account row is held while the broker answers.
+        await self._session.commit()
+        await self._set_rls_user(user_id)
         try:
-            async with self._session.begin_nested():
-                sync_result, executions_created = await asyncio.wait_for(
-                    self._sync_account_core(
-                        account,
-                        adapter,
-                        remote_sync,
-                        days=days,
-                        from_date=from_date,
-                        overwrite_manually_edited=overwrite_manually_edited,
-                    ),
-                    timeout=self._sync_timeout_seconds,
-                )
-        except TimeoutError as exc:
-            error_message = format_safe_sync_error(exc, secrets)
-            await self._run_repo.mark_failed(run_id, user_id, finished_at=datetime.now(UTC), error_message=error_message)
-            await self._session.commit()
-            logger.warning(
-                "broker_sync.failed trigger=manual account_id=%s user_id=%s error=%s",
-                account_id,
-                user_id,
-                error_message,
+            sync_result, executions_created = await asyncio.wait_for(
+                self._sync_account_core(
+                    account,
+                    adapter,
+                    remote_sync,
+                    days=days,
+                    from_date=from_date,
+                    overwrite_manually_edited=overwrite_manually_edited,
+                ),
+                timeout=self._sync_timeout_seconds,
             )
-            raise UpstreamServiceUnavailableError(error_message) from None
         except Exception as exc:
             error_message = format_safe_sync_error(exc, secrets)
-            await self._run_repo.mark_failed(run_id, user_id, finished_at=datetime.now(UTC), error_message=error_message)
-            await self._session.commit()
-            logger.warning(
-                "broker_sync.failed trigger=manual account_id=%s user_id=%s error=%s",
-                account_id,
-                user_id,
-                error_message,
-            )
+            await self._record_manual_failure(run_id, account_id, user_id, error_message)
+            if isinstance(exc, TimeoutError):
+                raise UpstreamServiceUnavailableError(error_message) from None
+            redact_exception(exc, secrets)
             raise
 
         await self._run_repo.mark_success(
@@ -226,6 +215,21 @@ class BrokerService:
             executions_created,
         )
         return sync_result
+
+    async def _set_rls_user(self, user_id: uuid.UUID) -> None:
+        """Scope the current transaction to ``user_id``; a commit or rollback clears it."""
+        await self._session.execute(text(f"SET LOCAL app.current_user_id = '{user_id}'"))  # noqa: S608
+
+    async def _record_manual_failure(self, run_id: uuid.UUID, account_id: uuid.UUID, user_id: uuid.UUID, error_message: str) -> None:
+        """Roll back the import and store the failure without hiding the original error."""
+        logger.warning("broker_sync.failed trigger=manual account_id=%s user_id=%s error=%s", account_id, user_id, error_message)
+        try:
+            await self._session.rollback()
+            await self._set_rls_user(user_id)
+            await self._run_repo.mark_failed(run_id, user_id, finished_at=datetime.now(UTC), error_message=error_message)
+            await self._session.commit()
+        except Exception:  # noqa: BLE001  # the run then shows as interrupted; the caller still gets the sync error
+            logger.exception("broker_sync.failure_not_recorded account_id=%s", account_id)
 
     async def test_connection(
         self,

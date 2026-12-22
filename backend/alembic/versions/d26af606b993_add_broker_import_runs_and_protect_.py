@@ -25,6 +25,8 @@ WHERE is_manually_edited IS FALSE
   AND (
     (journal IS NOT NULL AND btrim(journal) <> '')
     OR playbook_id IS NOT NULL
+    OR user_rating IS NOT NULL
+    OR (tradingview_link IS NOT NULL AND btrim(tradingview_link) <> '')
     OR (jsonb_typeof(image_urls) = 'array' AND jsonb_array_length(image_urls) > 0)
     OR EXISTS (SELECT 1 FROM trade_taxonomies tt WHERE tt.trade_id = trades.id)
     OR EXISTS (SELECT 1 FROM trade_annotations ta WHERE ta.trade_id = trades.id)
@@ -76,13 +78,12 @@ def upgrade() -> None:
         """
     )
 
-    # Migrations have no app.current_user_id. FORCE applies the policies to the
-    # table owner too, so without lifting it the backfill would match no rows.
-    for table in ("trades", "trade_notes"):
-        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY")
-    op.execute(BACKFILL_PROTECTED_TRADES_SQL)
-    for table in ("trades", "trade_notes"):
-        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY")
+    # The policies on trades and trade_notes also apply to the table owner, so the
+    # backfill runs once per user with the matching app.current_user_id.
+    conn = op.get_bind()
+    for user_id in conn.execute(sa.text("SELECT id FROM users")).scalars().all():
+        conn.execute(sa.text("SELECT set_config('app.current_user_id', :user_id, true)"), {"user_id": str(user_id)})
+        conn.execute(sa.text(BACKFILL_PROTECTED_TRADES_SQL))
 
 
 def downgrade() -> None:

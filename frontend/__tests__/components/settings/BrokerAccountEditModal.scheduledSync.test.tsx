@@ -165,4 +165,25 @@ describe("BrokerAccountEditModal — Scheduled Sync", () => {
       scheduled_sync_lookback_days: 14,
     });
   });
+
+  it("does not send a Schwab token source when stored credentials could not be loaded", async () => {
+    mockCredentials.mockResolvedValue({ data: undefined, error: { detail: "unavailable" } });
+    await renderModal({ ...BASE_ACCOUNT, type: "schwab" });
+
+    fireEvent.click(screen.getByRole("switch", { name: "Automatic Sync" }));
+    await waitFor(() => expect(mockClientPost).toHaveBeenCalledTimes(1));
+    expect(mockClientPost.mock.calls[0][0].body.properties).toBeNull();
+
+    await waitFor(() => expect(screen.getByTestId("save-edit-account")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("save-edit-account"));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockUpdate.mock.calls[0][0].body).not.toHaveProperty("properties");
+  });
+
+  it("blocks saving while the connection test runs", async () => {
+    mockClientPost.mockReturnValue(new Promise(() => {}));
+    await renderModal();
+    fireEvent.click(screen.getByRole("switch", { name: "Automatic Sync" }));
+    await waitFor(() => expect(screen.getByTestId("save-edit-account")).toBeDisabled());
+  });
 });
