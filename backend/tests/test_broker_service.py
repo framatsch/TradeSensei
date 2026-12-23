@@ -371,7 +371,7 @@ class TestFlexSendRequestFallback:
             "t": "token-1",
             "q": "query-1",
             "v": "3",
-            "period": "7",
+            "p": "7",
         }
 
     @pytest.mark.unit

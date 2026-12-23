@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- [backend] IBKR Flex sync uses the documented endpoint (`ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService`) and period parameter `p`. The old endpoint rejected syncs with a period override with "Statement could not be generated at this time" although the connection test succeeded. `tools/ibkr_cli.py` got the same fix.
+- [backend] IBKR Flex client repeats a failed connection setup up to 3 times (10 s connect timeout each) and logs the underlying cause (DNS, TLS, refused) without URL or token. If IBKR stays unreachable, connection test, sync, and `/imports/flex` return HTTP 503 instead of 400. Requests that reached IBKR are still never repeated.
+
 ## [1.27.1] - 2026-12-24
 
 ### Fixed

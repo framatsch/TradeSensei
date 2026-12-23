@@ -15,12 +15,16 @@
 
 from __future__ import annotations
 
+import socket
 import xml.etree.ElementTree as ET
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
-from app.core.exceptions import FlexAPIError, RateLimitError
+from app.core.exceptions import ConfigurationError, FlexAPIError, FlexConnectionError, RateLimitError, UpstreamServiceUnavailableError
+from app.services.brokers.contracts import SyncWindow
+from app.services.brokers.ibkr.adapter import IBKRConnection, IBKRRemoteSync
 from app.services.flex_import_service import (
     FlexImportService,
     _parse_wait_time,
@@ -372,7 +376,7 @@ async def test_send_request_converts_from_date_to_clamped_period_days(days_ago: 
         await svc._send_request(mock_client, "query-1", from_date)
 
     params = mock_once.await_args.kwargs["params"]
-    assert params["period"] == expected_period
+    assert params["p"] == expected_period
 
 
 async def test_send_request_omits_period_when_from_date_is_none():
@@ -382,17 +386,15 @@ async def test_send_request_omits_period_when_from_date_is_none():
     with patch.object(svc, "_send_request_once", new=AsyncMock(return_value="REF1")) as mock_once:
         await svc._send_request(mock_client, "query-1", None)
 
-    assert "period" not in mock_once.await_args.kwargs["params"]
+    assert "p" not in mock_once.await_args.kwargs["params"]
 
 
 async def test_send_request_and_poll_strip_urls_and_tokens_from_http_errors():
-    import httpx
-
     dummy_token = "DUMMY_FLEX_TOKEN_SECRET_999"
     svc = _make_service()
     svc._token = dummy_token
 
-    request = httpx.Request("GET", f"https://gdcdyn.interactivebrokers.com/Universal/servlet/FlexStatementService.SendRequest?t={dummy_token}&q=123")
+    request = httpx.Request("GET", f"https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?t={dummy_token}&q=123")
     response = httpx.Response(403, request=request)
     status_error = httpx.HTTPStatusError("403 Forbidden", request=request, response=response)
 
@@ -415,11 +417,109 @@ async def test_send_request_and_poll_strip_urls_and_tokens_from_http_errors():
 
     connect_error = httpx.ConnectError(f"failed connecting to https://example.com?t={dummy_token}", request=request)
     mock_client.get = AsyncMock(side_effect=connect_error)
-    with pytest.raises(FlexAPIError) as conn_exc:
+    with patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()), pytest.raises(FlexConnectionError) as conn_exc:
         await svc._send_request_once(mock_client, "https://example.com", {"t": dummy_token})
     assert dummy_token not in str(conn_exc.value)
     assert "https://" not in str(conn_exc.value)
     assert conn_exc.value.__cause__ is None
+
+
+async def test_fetch_uses_documented_flex_endpoints_and_period_parameter():
+    """The legacy servlet URL rejects period overrides with error 1001."""
+    from datetime import UTC, datetime, timedelta
+
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text=_SEND_SUCCESS_XML if len(requests) == 1 else "<FlexQueryResponse/>")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    from_date = (datetime.now(UTC).date() - timedelta(days=8)).strftime("%Y%m%d")
+    with (
+        patch("app.services.flex_import_service.httpx.AsyncClient", return_value=client),
+        patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()),
+    ):
+        await FlexImportService("token-1").fetch_flex_report(query_id="query-1", from_date=from_date)
+
+    base = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
+    assert [str(r.url) for r in requests] == [
+        f"{base}/SendRequest?t=token-1&q=query-1&v=3&p=8",
+        f"{base}/GetStatement?t=token-1&q=REF1&v=3",
+    ]
+
+
+_SEND_SUCCESS_XML = "<FlexStatementResponse><Status>Success</Status><ReferenceCode>REF1</ReferenceCode></FlexStatementResponse>"
+
+
+def _connect_error() -> httpx.ConnectError:
+    """A DNS failure as httpx reports it, with a token in its own message."""
+    error = httpx.ConnectError("failed for https://example.com?t=DUMMY_FLEX_TOKEN_SECRET_999")
+    error.__cause__ = socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+    return error
+
+
+def _success_response() -> httpx.Response:
+    return httpx.Response(200, text=_SEND_SUCCESS_XML, request=httpx.Request("GET", "https://example.com"))
+
+
+@pytest.mark.parametrize("error", [_connect_error(), httpx.ConnectTimeout("timed out")])
+async def test_connect_failure_is_retried_and_recovers(error: httpx.TransportError, caplog: pytest.LogCaptureFixture):
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=[error, _success_response()])
+
+    with patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()):
+        ref = await _make_service()._send_request(mock_client, "query-1", None)
+
+    assert ref == "REF1"
+    assert mock_client.get.await_count == 2
+    assert type(error).__name__ in caplog.text
+
+
+async def test_connect_failure_gives_up_and_logs_cause_without_token(caplog: pytest.LogCaptureFixture):
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=_connect_error())
+
+    with (
+        patch("app.services.flex_import_service.asyncio.sleep", new=AsyncMock()),
+        pytest.raises(FlexConnectionError, match=r"could not be reached \(ConnectError\)"),
+    ):
+        await _make_service()._send_request(mock_client, "query-1", None)
+
+    assert mock_client.get.await_count == 3
+    assert "Temporary failure in name resolution" in caplog.text
+    assert "DUMMY_FLEX_TOKEN_SECRET_999" not in caplog.text
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout("read"), httpx.ReadError("reset"), httpx.RemoteProtocolError("closed")])
+async def test_errors_after_connecting_are_not_retried(error: httpx.TransportError):
+    """IBKR may have received the request, so repeating it risks the account lockout."""
+    mock_client = AsyncMock()
+    mock_client.get = AsyncMock(side_effect=error)
+
+    with pytest.raises(FlexAPIError) as caught:
+        await _make_service()._send_request(mock_client, "query-1", None)
+
+    assert not isinstance(caught.value, FlexConnectionError)
+    assert mock_client.get.await_count == 1
+
+
+async def test_ibkr_adapter_reports_connection_failure_as_unavailable():
+    credentials = {"ibkr_flex_token": "token-1", "ibkr_flex_query_id": "query-1"}
+    fetch = "app.services.flex_import_service.FlexImportService.fetch_flex_report"
+
+    with patch(fetch, AsyncMock(side_effect=FlexConnectionError("IBKR could not be reached"))):
+        with pytest.raises(UpstreamServiceUnavailableError, match="could not be reached"):
+            await IBKRConnection().test(credentials, None, AsyncMock())
+        with (
+            patch("app.services.brokers.ibkr.adapter.resolve_property", return_value="value"),
+            pytest.raises(UpstreamServiceUnavailableError, match="could not be reached"),
+        ):
+            await IBKRRemoteSync().fetch(MagicMock(), SyncWindow(days=7, from_date=None), AsyncMock())
+
+    with patch(fetch, AsyncMock(side_effect=FlexAPIError("Token is invalid."))), pytest.raises(ConfigurationError) as caught:
+        await IBKRConnection().test(credentials, None, AsyncMock())
+    assert not isinstance(caught.value, UpstreamServiceUnavailableError)
 
 
 async def test_configure_logging_sets_httpx_to_warning(caplog: pytest.LogCaptureFixture):

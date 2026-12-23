@@ -175,11 +175,20 @@ IMPORT_MEMORY_ALERT_THRESHOLD_BYTES: int = 128 * BYTES_PER_MB
 IMPORT_SUPPORTED_FORMATS: list[str] = ["csv", "xlsx", "xml"]
 """File extensions accepted by the broker import endpoint."""
 
-FLEX_BASE_URL: str = "https://gdcdyn.interactivebrokers.com/Universal/servlet"
+FLEX_BASE_URL: str = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
 """Base URL for the IBKR Flex Web Service API."""
 
 FLEX_API_VERSION: str = "3"
 """IBKR Flex API version parameter value."""
+
+FLEX_CONNECT_TIMEOUT_SECONDS: int = 10
+"""Upper bound for establishing one connection to the Flex API."""
+
+FLEX_CONNECT_MAX_ATTEMPTS: int = 3
+"""Connection attempts per Flex HTTP request; only failed connection setups are repeated."""
+
+FLEX_CONNECT_RETRY_DELAY_SECONDS: int = 1
+"""Pause between two connection attempts."""
 
 FLEX_POLL_INTERVAL_SECONDS: int = 10
 """Delay between polling attempts for Flex report generation (within IBKR's 10 req/min limit)."""
@@ -188,10 +197,10 @@ FLEX_POLL_MAX_ATTEMPTS: int = 6
 """Maximum number of polling attempts for Flex report readiness."""
 
 FLEX_MIN_PERIOD_DAYS: int = 1
-"""Minimum number of past days requested via the IBKR Flex ``period`` parameter."""
+"""Minimum number of past days requested via the IBKR Flex ``p`` parameter."""
 
 FLEX_MAX_PERIOD_DAYS: int = 365
-"""Maximum number of past days requested via the IBKR Flex ``period`` parameter."""
+"""Maximum number of past days requested via the IBKR Flex ``p`` parameter."""
 
 FLEX_ERROR_CODE_RATE_LIMIT: str = "1018"
 """IBKR Flex error code indicating too many requests (rate limit)."""

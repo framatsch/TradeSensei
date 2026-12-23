@@ -231,6 +231,10 @@ class FlexAPIError(Exception):
     """Raised when the IBKR Flex Web Service API returns an error."""
 
 
+class FlexConnectionError(FlexAPIError):
+    """Raised when no connection to the IBKR Flex Web Service could be established."""
+
+
 class RateLimitError(FlexAPIError):
     """Raised when the IBKR Flex API rate limit is exceeded.
 

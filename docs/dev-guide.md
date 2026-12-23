@@ -850,7 +850,7 @@ Accounts whose broker adapter sets `supports_scheduled_sync = True` (`ibkr`, `sc
 
 ### IBKR Flex client behavior
 
-- `FlexImportService` sends `period` as a clamped number of past days (`1–365`) rather than a `YYYYMMDD` date string.
+- `FlexImportService` sends the period override `p` as a clamped number of past days (`1–365`) rather than a `YYYYMMDD` date string.
 - Error code `1018` is handled as rate limiting (`RateLimitError`); `1019` means generation is still in progress and continues polling.
 - Polling runs every **10 seconds** for at most **6 attempts** (within IBKR's 10 req/min limit).
 - HTTP errors keep only the status code (never URLs or tokens), and the `httpx` and `httpcore` loggers are configured at `WARNING`.

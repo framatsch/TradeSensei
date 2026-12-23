@@ -29,7 +29,6 @@ import time
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s [%(name)s] %(message)s")
@@ -58,7 +57,7 @@ console = Console()
 
 DEFAULT_OUTPUT_FILE = Path.cwd() / "ibkr_flex_query.xml"
 FLEX_API_VERSION = "3"
-FLEX_BASE_URL = "https://gdcdyn.interactivebrokers.com/Universal/servlet"
+FLEX_BASE_URL = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService"
 POLL_INTERVAL = 2
 MAX_POLL_ATTEMPTS = 30
 
@@ -81,10 +80,10 @@ def _text(elem: ET.Element | None) -> str | None:
 def fetch_flex_report(token: str, query_id: str, period: str | None = None) -> str:
     """Execute the two-step Flex API request-and-poll workflow."""
     # 1. SendRequest
-    url = f"{FLEX_BASE_URL}/FlexStatementService.SendRequest"
+    url = f"{FLEX_BASE_URL}/SendRequest"
     params = {"t": token, "q": query_id, "v": FLEX_API_VERSION}
     if period:
-        params["period"] = period
+        params["p"] = period
     
     query_string = urllib.parse.urlencode(params)
     full_url = f"{url}?{query_string}"
@@ -117,7 +116,7 @@ def fetch_flex_report(token: str, query_id: str, period: str | None = None) -> s
     console.print(f"[dim]Got ReferenceCode: {ref_code}. Waiting for report generation...[/dim]")
     
     # 2. GetStatement
-    get_url = f"{FLEX_BASE_URL}/FlexStatementService.GetStatement"
+    get_url = f"{FLEX_BASE_URL}/GetStatement"
     get_params = {"t": token, "q": ref_code, "v": FLEX_API_VERSION}
     get_query = urllib.parse.urlencode(get_params)
     get_full_url = f"{get_url}?{get_query}"
@@ -145,8 +144,8 @@ def fetch_flex_report(token: str, query_id: str, period: str | None = None) -> s
         status = _text(root.find("Status"))
         if status == "Warn":
             code = _text(root.find("ErrorCode"))
-            if code and "1018" in code:
-                # 1018 = report still being generated, keep polling.
+            if code and "1019" in code:
+                # 1019 = report still being generated, keep polling.
                 continue
                 
         err = _text(root.find("ErrorMessage")) or "Unknown error"
@@ -162,8 +161,7 @@ def cmd_fetch(args) -> None:
     
     period = args.period
     if args.since:
-        now = datetime.now(UTC)
-        period = (now - timedelta(days=args.since)).strftime("%Y%m%d")
+        period = str(args.since)
     
     console.print(
         Panel(
@@ -210,13 +208,13 @@ def main() -> None:
     group = fetch_parser.add_mutually_exclusive_group()
     group.add_argument(
         "--period", 
-        help="Specific period filter. IBKR accepts formats like YYYYMMDD (e.g. 20230101) or ranges (e.g. 20230101-20231231)."
+        help="Period override passed to IBKR as a number of days (1-365)."
     )
     group.add_argument(
         "--since", 
         type=int,
         metavar="DAYS",
-        help="Fetch trades from the last X days. Automatically formats to YYYYMMDD and passes as period."
+        help="Fetch trades from the last X days. IBKR allows up to 365."
     )
     
     fetch_parser.add_argument("--output", "-o", type=Path, default=DEFAULT_OUTPUT_FILE, help="Output XML file path")

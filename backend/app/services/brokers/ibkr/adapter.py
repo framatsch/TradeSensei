@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConfigurationError, FlexAPIError, RateLimitError, UpstreamServiceUnavailableError
+from app.core.exceptions import ConfigurationError, FlexAPIError, FlexConnectionError, RateLimitError, UpstreamServiceUnavailableError
 from app.models.account import Account, AccountType
 from app.services import flex_import_service
 from app.services.brokers.contracts import (
@@ -87,6 +87,8 @@ class IBKRRemoteSync:
             )
         except RateLimitError as exc:
             raise UpstreamServiceUnavailableError(f"IBKR API rate limit reached: {exc}") from exc
+        except FlexConnectionError as exc:
+            raise UpstreamServiceUnavailableError(str(exc)) from exc
         except FlexAPIError as exc:
             if flex_import_service.is_transient_send_request_error(str(exc)):
                 raise UpstreamServiceUnavailableError(f"IBKR Flex API temporarily unavailable: {exc}") from exc
@@ -106,6 +108,8 @@ class IBKRConnection:
         service = flex_import_service.FlexImportService(flex_token)
         try:
             await service.fetch_flex_report(query_id=query_id, from_date=None)
+        except FlexConnectionError as exc:
+            raise UpstreamServiceUnavailableError(str(exc)) from exc
         except Exception as exc:
             raise ConfigurationError(f"IBKR connection test failed: {exc}") from exc
 
