@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.27.1] - 2026-12-24
+
 ### Fixed
 - [backend] Later imports no longer take legs away from documented trades and their siblings when one broker execution belongs to several trades (`keep-split-legs-of-documented-trades`). The share of a documented trade stays in place, and the rest of the execution is merged into one row and distributed again on each import. Covers stocks, spreads, position flips, fills in the same second, and overwrite imports.
 - [backend] Selling part of an open documented trade no longer makes the rest of the position disappear. The rest stays open as its own trade and inherits journal, playbook, rating, and tags.
@@ -979,7 +981,12 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.24.0...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.27.1...HEAD
+[1.27.1]: https://github.com/framatsch/TradeSensei/compare/v1.27.0...v1.27.1
+[1.27.0]: https://github.com/framatsch/TradeSensei/compare/v1.26.1...v1.27.0
+[1.26.1]: https://github.com/framatsch/TradeSensei/compare/v1.26.0...v1.26.1
+[1.26.0]: https://github.com/framatsch/TradeSensei/compare/v1.25.0...v1.26.0
+[1.25.0]: https://github.com/framatsch/TradeSensei/compare/v1.24.0...v1.25.0
 [1.13.0]: https://github.com/framatsch/TradeSensei/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/framatsch/TradeSensei/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/framatsch/TradeSensei/compare/v1.10.0...v1.11.0
