@@ -752,6 +752,11 @@ class TradeRepository:
         )
         return trade
 
+    async def get_account_id(self, trade_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the account of an owned trade without loading the trade into the session."""
+        stmt = select(Trade.account_id).where(Trade.id == trade_id, Trade.user_id == user_id)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def mark_manually_edited(self, trade_id: uuid.UUID, user_id: uuid.UUID) -> None:
         """Mark a trade as manually edited to protect its metadata from broker sync."""
         from sqlalchemy import update as sa_update

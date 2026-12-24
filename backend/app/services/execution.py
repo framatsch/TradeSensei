@@ -52,6 +52,7 @@ from app.schemas.execution import (
 from app.services.audit_service import AuditEventService
 from app.services.corporate_action_service import CorporateActionService
 from app.utils.conflict_detection import detect_duplicate_pairs
+from app.utils.open_contracts import has_open_contract
 from app.utils.split_adjust import (
     split_adjust_execution_values,
     split_adjust_execution_values_for_holding_period,
@@ -202,7 +203,22 @@ class ExecutionService:
         data: LogicalExecutionUpdate,
         portfolio_id: uuid.UUID | None = None,
     ) -> LogicalExecution:
-        """Update an execution by ID and re-aggregate its parent trade.
+        """Update an execution by ID, re-aggregate its parent trade, and commit.
+
+        See :meth:`apply_execution_update`.
+        """
+        execution = await self.apply_execution_update(execution_id, user_id, data, portfolio_id)
+        await self.session.commit()
+        return execution
+
+    async def apply_execution_update(
+        self,
+        execution_id: uuid.UUID,
+        user_id: uuid.UUID,
+        data: LogicalExecutionUpdate,
+        portfolio_id: uuid.UUID | None = None,
+    ) -> LogicalExecution:
+        """Update an execution by ID and re-aggregate its parent trade without committing.
 
         When the execution has ``origin='imported'``, ``'split'``, or
         ``'merged'`` and the patch contains at least one mutating field,
@@ -251,15 +267,29 @@ class ExecutionService:
 
         execution = await self.execution_repo.update(execution, **update_data)
         if execution.trade_id:
-            await self._re_aggregate_trade(execution.trade_id, user_id)
+            await self._re_aggregate_edited_trade(execution.trade_id, user_id)
         if update_data.get("symbol") is not None and update_data["symbol"] != old_symbol and execution.account_id is not None:
             account_trades = await self.trade_repo.list_by_user_account(user_id, execution.account_id)
             old_symbol_trade_ids = [trade.id for trade in account_trades if trade.symbol == old_symbol and trade.id != source_trade_id]
             for old_trade_id in old_symbol_trade_ids:
-                await self._re_aggregate_trade(old_trade_id, user_id)
+                await self._re_aggregate_edited_trade(old_trade_id, user_id)
 
-        await self.session.commit()
         return execution
+
+    async def _re_aggregate_edited_trade(self, trade_id: uuid.UUID, user_id: uuid.UUID) -> None:
+        """Re-aggregate a trade after a leg edit, keeping an open spread open.
+
+        ``_re_aggregate_trade`` treats every combo as closed. An open combo that
+        still holds a contract goes back to the state the import gives it.
+        """
+        trade = await self.trade_repo.get_by_id(trade_id, user_id)
+        was_open_combo = trade is not None and trade.is_combo and trade.closed_at is None
+        await self._re_aggregate_trade(trade_id, user_id)
+        if trade is not None and was_open_combo and has_open_contract(await self.execution_repo.list_by_trade_id(trade_id)):
+            trade.closed_at = None
+            trade.pnl = None
+            trade.net_pnl = None
+            await self.session.flush()
 
     async def delete_execution(
         self,

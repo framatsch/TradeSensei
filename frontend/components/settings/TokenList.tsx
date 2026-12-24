@@ -81,7 +81,14 @@ export function TokenList() {
             const status = getStatus(token);
             return (
               <tr key={token.id} className="wl-row">
-                <td className="px-3 py-2 text-foreground">{token.name}</td>
+                <td className="px-3 py-2 text-foreground">
+                  {token.name}
+                  {token.can_edit_trades && (
+                    <span className="badge-neutral ml-2 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium">
+                      Can change trades
+                    </span>
+                  )}
+                </td>
                 <td className="px-3 py-2 text-muted-foreground font-mono">{formatDate(token.created_at)}</td>
                 <td className="px-3 py-2 text-muted-foreground font-mono">{formatDate(token.expires_at)}</td>
                 <td className="px-3 py-2 text-muted-foreground font-mono">{formatDate(token.last_used_at)}</td>

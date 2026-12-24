@@ -58,6 +58,12 @@ class PersonalAccessToken(Base):
         server_default="false",
     )
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    can_edit_trades: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
 
     owner: Mapped["User"] = relationship(
         "User",

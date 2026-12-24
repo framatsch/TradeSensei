@@ -2493,8 +2493,10 @@ async def _dispatch_jsonrpc(
     payload: dict[str, Any],
     user_id: uuid.UUID,
     db: AsyncSession,
+    tools: dict[str, dict[str, Any]] = _TOOL_REGISTRY,
+    server_name: str = "Trade Sensei MCP",
 ) -> dict[str, Any]:
-    """Shared JSON-RPC dispatch logic for both legacy and Streamable HTTP transports."""
+    """Shared JSON-RPC dispatch logic for all MCP transports and endpoints."""
     if payload.get("jsonrpc") != "2.0":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2515,7 +2517,7 @@ async def _dispatch_jsonrpc(
             "id": message_id,
             "result": {
                 "protocolVersion": "2024-11-05",
-                "serverInfo": {"name": "Trade Sensei MCP", "version": "1.0"},
+                "serverInfo": {"name": server_name, "version": "1.0"},
                 "capabilities": {"tools": {}},
             },
         }
@@ -2532,18 +2534,18 @@ async def _dispatch_jsonrpc(
         return {}
 
     if method == "tools/list":
-        tools = [
+        tool_list = [
             {
                 "name": name,
                 "description": tool["description"],
                 "inputSchema": tool["inputSchema"],
             }
-            for name, tool in _TOOL_REGISTRY.items()
+            for name, tool in tools.items()
         ]
         return {
             "jsonrpc": "2.0",
             "id": message_id,
-            "result": {"tools": tools},
+            "result": {"tools": tool_list},
         }
 
     if method == "tools/call":
@@ -2571,7 +2573,7 @@ async def _dispatch_jsonrpc(
                 "error": _tool_error(-32602, "arguments must be an object"),
             }
 
-        tool = _TOOL_REGISTRY.get(tool_name)
+        tool = tools.get(tool_name)
         if tool is None:
             return {
                 "jsonrpc": "2.0",
@@ -2648,6 +2650,19 @@ async def mcp_streamable(
     - An SSE stream wrapping the response when ``Accept`` includes
       ``text/event-stream`` (used by some MCP clients).
     """
+    current_user, db = mcp_context
+    return await _handle_streamable_request(request, user_id=current_user.id, db=db)
+
+
+async def _handle_streamable_request(
+    request: Request,
+    *,
+    user_id: uuid.UUID,
+    db: AsyncSession,
+    tools: dict[str, dict[str, Any]] = _TOOL_REGISTRY,
+    server_name: str = "Trade Sensei MCP",
+) -> JSONResponse | StreamingResponse:
+    """Read one JSON-RPC message from the request body and answer it as JSON or as an SSE stream."""
     try:
         payload: dict[str, Any] = await request.json()
     except Exception:
@@ -2656,12 +2671,12 @@ async def mcp_streamable(
             status_code=400,
         )
 
-    current_user, db = mcp_context
-
     result = await _dispatch_jsonrpc(
         payload=payload,
-        user_id=current_user.id,
+        user_id=user_id,
         db=db,
+        tools=tools,
+        server_name=server_name,
     )
 
     # Notification (no id) — respond with 202 No Content

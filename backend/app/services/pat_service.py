@@ -53,6 +53,7 @@ class PersonalAccessTokenService:
         name: str,
         expires_at: datetime | None,
         audit_context: AuditContext,
+        can_edit_trades: bool = False,
     ) -> tuple[PersonalAccessToken, str]:
         plain_token = generate_pat()
         token = await self._repo.create(
@@ -60,6 +61,7 @@ class PersonalAccessTokenService:
             name=name,
             token_hash=hash_pat(plain_token),
             expires_at=expires_at,
+            can_edit_trades=can_edit_trades,
         )
         self._emit_audit_event(
             action="pat.created",

@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_session
 from app.core.exceptions import InvalidTokenError
 from app.core.security import decode_token, hash_pat
+from app.models.pat import PersonalAccessToken
 from app.models.user import User
 from app.repositories.pat_repository import PersonalAccessTokenRepository
 from app.repositories.user_repository import UserRepository
@@ -125,15 +126,12 @@ async def get_session_with_rls(
     yield session
 
 
-async def get_current_user_from_pat(
+async def _authenticate_pat(
     request: Request,
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None,
-        Depends(pat_bearer_scheme),
-    ],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> User:
-    """Authenticate a user from a personal access token in Bearer auth."""
+    credentials: HTTPAuthorizationCredentials | None,
+    session: AsyncSession,
+) -> PersonalAccessToken:
+    """Return the valid personal access token of the request with its owner loaded, else raise 401."""
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -177,10 +175,40 @@ async def get_current_user_from_pat(
     from sqlalchemy import update as sa_update
 
     from app.core.database import async_session_factory
-    from app.models.pat import PersonalAccessToken
 
     async with async_session_factory() as mark_session:
         await mark_session.execute(sa_update(PersonalAccessToken).where(PersonalAccessToken.id == pat.id).values(last_used_at=now))
         await mark_session.commit()
 
-    return user
+    return pat
+
+
+async def get_current_user_from_pat(
+    request: Request,
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None,
+        Depends(pat_bearer_scheme),
+    ],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> User:
+    """Authenticate a user from a personal access token in Bearer auth."""
+    pat = await _authenticate_pat(request, credentials, session)
+    return pat.owner
+
+
+async def get_trade_editing_pat(
+    request: Request,
+    credentials: Annotated[
+        HTTPAuthorizationCredentials | None,
+        Depends(pat_bearer_scheme),
+    ],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> PersonalAccessToken:
+    """Authenticate a personal access token and require its permission to change trades."""
+    pat = await _authenticate_pat(request, credentials, session)
+    if not pat.can_edit_trades:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This token is not allowed to change trades.",
+        )
+    return pat

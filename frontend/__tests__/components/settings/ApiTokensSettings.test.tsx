@@ -38,6 +38,7 @@ const mockTokens = [
     expires_at: "2030-01-01T00:00:00Z",
     is_revoked: false,
     last_used_at: "2026-05-01T12:00:00Z",
+    can_edit_trades: true,
   },
   {
     id: "tok-2",
@@ -46,6 +47,7 @@ const mockTokens = [
     expires_at: "2026-03-01T00:00:00Z",
     is_revoked: false,
     last_used_at: null,
+    can_edit_trades: false,
   },
   {
     id: "tok-3",
@@ -54,6 +56,7 @@ const mockTokens = [
     expires_at: "2030-01-01T00:00:00Z",
     is_revoked: true,
     last_used_at: "2025-10-01T00:00:00Z",
+    can_edit_trades: false,
   },
 ];
 
@@ -129,6 +132,12 @@ describe("ApiTokensSettings", () => {
       expect(screen.getByText("Claude Desktop")).toBeInTheDocument();
       expect(screen.getByText("Cursor Local")).toBeInTheDocument();
       expect(screen.getByText("Old Integration")).toBeInTheDocument();
+    });
+
+    it("marks only tokens that can change trades", () => {
+      renderComponent();
+      const badge = screen.getByText("Can change trades");
+      expect(badge.closest("tr")).toHaveTextContent("Claude Desktop");
     });
 
     it("renders Active status badge for active tokens", () => {
@@ -252,6 +261,36 @@ describe("ApiTokensSettings", () => {
         expect(mockCreateAsync).toHaveBeenCalled();
       });
       expect(screen.getByText("Save this token now. You will not be able to see it again.")).toBeInTheDocument();
+    });
+  });
+
+  describe("trade editing permission", () => {
+    async function generate() {
+      fireEvent.change(screen.getByPlaceholderText("e.g. Claude Desktop"), {
+        target: { value: "New Client" },
+      });
+      fireEvent.click(screen.getByText("Generate"));
+      await waitFor(() => {
+        expect(mockCreateAsync).toHaveBeenCalled();
+      });
+    }
+
+    beforeEach(() => {
+      mockCreateAsync.mockResolvedValue({ id: "tok-new", name: "New Client", token: "pat_abc123" });
+      renderComponent();
+      fireEvent.click(screen.getByText("Generate New Token"));
+    });
+
+    it("is not requested by default", async () => {
+      expect(screen.getByRole("checkbox", { name: "Allow changing trades" })).not.toBeChecked();
+      await generate();
+      expect(mockCreateAsync).toHaveBeenCalledWith(expect.objectContaining({ can_edit_trades: false }));
+    });
+
+    it("is requested when ticked", async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: "Allow changing trades" }));
+      await generate();
+      expect(mockCreateAsync).toHaveBeenCalledWith(expect.objectContaining({ can_edit_trades: true }));
     });
   });
 

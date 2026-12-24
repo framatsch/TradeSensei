@@ -37,6 +37,7 @@ function buildExpiresAt(option: ExpirationOption): string | null {
 export function GenerateTokenModal({ onClose, onCreated }: GenerateTokenModalProps) {
   const [name, setName] = useState("");
   const [expiration, setExpiration] = useState<ExpirationOption>("90");
+  const [canEditTrades, setCanEditTrades] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const createMutation = useCreateApiToken();
 
@@ -53,6 +54,7 @@ export function GenerateTokenModal({ onClose, onCreated }: GenerateTokenModalPro
       const created = await createMutation.mutateAsync({
         name: trimmedName,
         expires_at: buildExpiresAt(expiration),
+        can_edit_trades: canEditTrades,
       });
       onCreated(created);
       onClose();
@@ -102,6 +104,27 @@ export function GenerateTokenModal({ onClose, onCreated }: GenerateTokenModalPro
               <option value="365">1 year</option>
               <option value="none">No expiration</option>
             </select>
+          </div>
+
+          <div className="flex items-start gap-2">
+            <input
+              id="token-can-edit-trades"
+              type="checkbox"
+              checked={canEditTrades}
+              onChange={(e) => setCanEditTrades(e.target.checked)}
+              aria-describedby="token-can-edit-trades-hint"
+              className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
+            />
+            <div>
+              <label className="text-sm font-medium text-foreground" htmlFor="token-can-edit-trades">
+                Allow changing trades
+              </label>
+              <p id="token-can-edit-trades-hint" className="mt-0.5 text-xs text-muted-foreground">
+                Lets an agent close trades and correct their legs through{" "}
+                <code className="font-mono">/mcp/trade-editing</code>. Documenting trades works without
+                it. Cannot be changed later, so use a separate token for this address.
+              </p>
+            </div>
           </div>
 
           {error && <p className="text-sm text-danger">{error}</p>}

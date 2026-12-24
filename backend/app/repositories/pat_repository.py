@@ -36,12 +36,14 @@ class PersonalAccessTokenRepository:
         name: str,
         token_hash: str,
         expires_at: datetime | None,
+        can_edit_trades: bool = False,
     ) -> PersonalAccessToken:
         token = PersonalAccessToken(
             user_id=user_id,
             name=name,
             token_hash=token_hash,
             expires_at=expires_at,
+            can_edit_trades=can_edit_trades,
         )
         self._session.add(token)
         await self._session.flush()

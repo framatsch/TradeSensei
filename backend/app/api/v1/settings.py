@@ -74,6 +74,7 @@ async def create_token(
         name=payload.name,
         expires_at=payload.expires_at,
         audit_context=audit_context,
+        can_edit_trades=payload.can_edit_trades,
     )
 
     return ResponseEnvelope[PatGenerateResponse](
@@ -84,6 +85,7 @@ async def create_token(
             expires_at=token.expires_at,
             is_revoked=token.is_revoked,
             last_used_at=token.last_used_at,
+            can_edit_trades=token.can_edit_trades,
             token=plain_text,
         )
     )

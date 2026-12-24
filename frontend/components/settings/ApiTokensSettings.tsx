@@ -70,6 +70,12 @@ export function ApiTokensSettings() {
                 Pattern analysis: &quot;What is my win rate on LONG EQUITY trades in the first hour of the day?&quot;
               </li>
             </ul>
+            <p>
+              Agents document trades at <code className="font-mono text-foreground">/mcp</code>. Closing trades and
+              correcting legs is a separate connection at{" "}
+              <code className="font-mono text-foreground">/mcp/trade-editing</code> and needs a token with
+              &quot;Allow changing trades&quot;.
+            </p>
             <a
               href="/help#mcp-integration"
               className="text-primary hover:underline"

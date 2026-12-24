@@ -173,6 +173,69 @@ Sets or clears the linked playbook of a trade.
 | `playbook_id` | uuid | no | Playbook ID to link (must be owned by the caller). Omit when clearing. |
 | `clear` | boolean | no | Set `true` to remove the existing link instead of setting one. |
 
+## Changing Trades
+
+The tools above document trades. Tools that change the trades themselves are on a separate endpoint, so that you can connect one without the other:
+
+| Endpoint | Purpose | Token |
+|---|---|---|
+| `POST /mcp` (and the legacy `/mcp/sse`) | Search and document trades | Any valid token |
+| `POST /mcp/trade-editing` | Close trades and correct their legs | Token created with **Allow changing trades** |
+
+- A token without the permission gets `403 Forbidden` on `/mcp/trade-editing` and keeps working on `/mcp`.
+- The permission is set when the token is created and cannot be changed later. Existing tokens do not have it.
+- Use a separate token for this endpoint. If you revoke it, journaling is not affected.
+- The endpoint supports Streamable HTTP only, not the legacy SSE transport.
+- None of these tools places an order at the broker.
+
+```bash
+claude mcp add --transport http tradesensei-trade-editing \
+  http://localhost:8000/mcp/trade-editing \
+  --header "Authorization: Bearer <YOUR_TRADE_EDITING_PAT>"
+```
+
+### Preview and confirmation
+
+`close_trade` and `edit_trade_leg` store nothing on the first call. They return `before`, `after`, `warnings`, and a `confirm` code. Repeating the same call with that code stores the change. If the trade has changed in the meantime, for example through an import, nothing is stored and a new preview with a new code is returned. A change is stored completely or not at all.
+
+### `get_trade_legs`
+
+Returns the trade, its `legs` with ids, the `open_contracts` (contract key, side, quantity, average entry), and `unlinked_executions`: executions of the same account and contracts that belong to no trade. `not_closable_reason` states why `close_trade` would refuse the trade, or is `null`.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `trade_id` | uuid | yes | Trade ID (must be owned by the caller). |
+
+### `close_trade`
+
+Closes a trade in the journal, even if a leg stays open at the broker. It takes in separately imported closing trades and adds a manual closing leg for each contract that is still open.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `trade_id` | uuid | yes | Trade to close. It keeps its ID and documentation. |
+| `closing_trade_ids` | uuid[] | no | Trades that only hold closing legs of this trade, for example an imported buyback. Their legs move into the trade with the price, commission, and P&L of the broker. The closing trades are deleted; journal and tags are kept, and the preview lists what is lost. |
+| `prices` | object[] | no | `{ contract, price, commission }` for every contract that is still open after that. Price `0` for a worthless contract, commission default `0`. |
+| `closed_at` | string (date-time) | with `prices` | Closing time with time zone, between the opening of the trade and now, and not before a contract was opened. |
+| `confirm` | string | no | Code from the preview. |
+
+### `edit_trade_leg`
+
+Corrects one leg and recomputes the trade.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `leg_id` | uuid | yes | Leg ID from `get_trade_legs`. |
+| `price`, `quantity`, `commission`, `executed_at` | number / date-time | at least one, or `pnl` | New values. |
+| `pnl` | number | no | P&L of a closing leg of a spread. Left out, it is computed again when `price` or `quantity` changes. Refused for opening legs, and for trades that are not spreads, because their P&L always comes from the prices. |
+| `confirm` | string | no | Code from the preview. |
+
+### What later imports do
+
+- A closed trade is protected. Later imports, including those with overwrite, do not change it. If you corrected a leg of an open trade, the correction stays and a later import can still close the trade.
+- If the long leg expires or is sold after all, the import reports a warning and the trade shows a note about an execution without a trade. After a real sale, correct the price of the manual leg with `edit_trade_leg`.
+- A **fresh start** import deletes and rebuilds the whole account, including manual closings.
+- If one order closed the legs of several trades, its closing trade does not fit into one of them and is refused. Close each trade with stated prices instead.
+
 ## Prompt Examples
 
 Here are some example prompts you can use directly with your connected AI client:
@@ -224,6 +287,12 @@ Load trade 5e4ab6b2-e0be-4a08-8878-8a449026f8e2 and link it to my Breakout Momen
 Look at the chart on trade 5e4ab6b2-e0be-4a08-8878-8a449026f8e2, check it against the linked playbook's rules, and write your findings as a note on the trade.
 ```
 *(Uses: `get_trade` + `get_trade_attachments` + `get_strategy_playbook` + `add_trade_note`)*
+
+**Close a spread whose long leg stays open:** (trade editing connection)
+```text
+I bought back the short leg of my SPY put spread. The long leg is worthless and stays open at the broker. Close the trade in Trade Sensei and show me the preview first.
+```
+*(Uses: `search_trades_advanced` + `get_trade_legs` + `close_trade`)*
 
 ## Workflow Example
 
@@ -330,9 +399,9 @@ claude mcp add tradesensei \
 ## Generating a Personal Access Token (PAT)
 
 1. Log in to the Trade Sensei web UI.
-2. Navigate to **Settings → API Tokens**.
-3. Click **Create New Token**.
-4. Give the token a descriptive name (e.g., `MCP Integration`) and set the **Scope** to *MCP*.
+2. Navigate to **Settings → API & Tokens**.
+3. Click **Generate New Token**.
+4. Give the token a descriptive name (e.g., `MCP Integration`) and choose when it expires. Leave **Allow changing trades** off unless the token is for the [trade editing connection](#changing-trades).
 5. Click **Generate**. The token will be displayed **once** – copy it safely.
 6. Store the token in a secure location (e.g., password manager) and treat it like a password.
 

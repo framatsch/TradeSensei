@@ -19,9 +19,9 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from inspect import isawaitable
 
-from sqlalchemy import and_, delete, exists, func, select, update
+from sqlalchemy import and_, delete, exists, func, inspect, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, lazyload
 
 from app.core.constants import IMPORT_EXECUTIONS_BATCH_SIZE
 from app.models.logical_execution import (
@@ -30,7 +30,7 @@ from app.models.logical_execution import (
     EXECUTION_ORIGIN_SPLIT,
     LogicalExecution,
 )
-from app.models.trade import Trade
+from app.models.trade import AssetClass, Trade
 
 
 @dataclass(frozen=True)
@@ -418,6 +418,48 @@ class ExecutionRepository:
             scalar = await scalar
         return scalar is not None
 
+    async def list_active_outside_trade(
+        self,
+        *,
+        user_id: uuid.UUID,
+        account_id: uuid.UUID | None,
+        symbol: str,
+        trade_id: uuid.UUID,
+        same_contract_as: Sequence[LogicalExecution],
+    ) -> list[LogicalExecution]:
+        """Return active executions outside a trade that may hold a contract of the given legs.
+
+        An active symbol can have thousands of executions, so the query narrows them
+        by ``conid``, strike and asset class. The caller compares the full contract.
+        The broker payloads of the executions are not loaded.
+        """
+        conids = {leg.conid for leg in same_contract_as if leg.conid}
+        strikes = {leg.strike for leg in same_contract_as if leg.strike is not None}
+        asset_classes = {leg.asset_class for leg in same_contract_as if leg.asset_class != AssetClass.OPTION}
+        stmt = (
+            select(LogicalExecution)
+            .where(
+                LogicalExecution.user_id == user_id,
+                LogicalExecution.account_id == account_id if account_id is not None else LogicalExecution.account_id.is_(None),
+                LogicalExecution.symbol == symbol,
+                LogicalExecution.deleted.is_(False),
+                or_(LogicalExecution.trade_id.is_(None), LogicalExecution.trade_id != trade_id),
+                or_(
+                    LogicalExecution.conid.in_(conids),
+                    LogicalExecution.strike.in_(strikes),
+                    LogicalExecution.asset_class.in_(asset_classes),
+                ),
+            )
+            .options(lazyload(LogicalExecution.raw_transactions))
+            .order_by(LogicalExecution.executed_at.asc(), LogicalExecution.id.asc())
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def get_account_id(self, execution_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the account of an owned execution without loading the execution into the session."""
+        stmt = select(LogicalExecution.account_id).where(LogicalExecution.id == execution_id, LogicalExecution.user_id == user_id)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
     async def list_ordered_execution_ids_by_trade_ids(
         self,
         trade_ids: Sequence[uuid.UUID],
@@ -588,8 +630,10 @@ class ExecutionRepository:
         await self.session.flush()
         # Expire any session-cached execution instances so that subsequent
         # queries for the new trade_id see the updated data.
+        # The id comes from the identity key, because an instance expired by an
+        # earlier call cannot load its attributes here.
         for instance in list(self.session.identity_map.values()):
-            if isinstance(instance, LogicalExecution) and instance.id in execution_ids:
+            if isinstance(instance, LogicalExecution) and (inspect(instance).identity or (None,))[0] in execution_ids:
                 self.session.expire(instance)
         return int(getattr(result, "rowcount", 0))
 

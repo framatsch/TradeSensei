@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [backend] Separate MCP endpoint `POST /mcp/trade-editing` that lets an agent change trades (`add-mcp-trade-editing`): `get_trade_legs`, `close_trade`, and `edit_trade_leg`. `close_trade` closes a spread whose short leg was bought back while the worthless long leg stays open at the broker. Every change is previewed first, is stored only with the returned confirmation code, and is protected from later imports.
+- [backend] Personal access tokens have a permission `can_edit_trades` (default `false`, set only at creation). The new endpoint answers 403 without it. Existing tokens and the tools at `/mcp` are not affected.
+- [frontend] "Allow changing trades" when generating a token, and a marker for such tokens in the token list.
+
+### Fixed
+- [backend] Editing a leg of an open spread no longer marks the spread as closed.
+- [backend] Merging trades keeps all tags of the merged trades. Before, every second tag was lost. Merging more than two trades at once no longer fails.
+
 ## [1.27.2] - 2026-12-24
 
 ### Fixed
