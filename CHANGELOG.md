@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.27.2] - 2026-12-24
+
 ### Fixed
 - [backend] IBKR Flex sync uses the documented endpoint (`ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService`) and period parameter `p`. The old endpoint rejected syncs with a period override with "Statement could not be generated at this time" although the connection test succeeded. `tools/ibkr_cli.py` got the same fix.
 - [backend] IBKR Flex client repeats a failed connection setup up to 3 times (10 s connect timeout each) and logs the underlying cause (DNS, TLS, refused) without URL or token. If IBKR stays unreachable, connection test, sync, and `/imports/flex` return HTTP 503 instead of 400. Requests that reached IBKR are still never repeated.
@@ -985,7 +987,8 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.27.1...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.27.2...HEAD
+[1.27.2]: https://github.com/framatsch/TradeSensei/compare/v1.27.1...v1.27.2
 [1.27.1]: https://github.com/framatsch/TradeSensei/compare/v1.27.0...v1.27.1
 [1.27.0]: https://github.com/framatsch/TradeSensei/compare/v1.26.1...v1.27.0
 [1.26.1]: https://github.com/framatsch/TradeSensei/compare/v1.26.0...v1.26.1
