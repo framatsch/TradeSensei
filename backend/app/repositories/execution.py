@@ -15,10 +15,11 @@
 
 import uuid
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from decimal import Decimal
 from inspect import isawaitable
 
-from sqlalchemy import and_, delete, exists, select, update
+from sqlalchemy import and_, delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -45,6 +46,32 @@ class TradeContractRef:
     trade_id: uuid.UUID
     symbol: str
     conid: str | None
+
+
+@dataclass(frozen=True)
+class SplitRoot:
+    """Broker execution a split row descends from."""
+
+    execution_id: uuid.UUID
+    source_id: str | None
+    quantity: Decimal
+    pnl: Decimal | None
+
+
+@dataclass(frozen=True)
+class ProtectedSplitFamilies:
+    """Split families in which a documented trade holds a share.
+
+    Attributes:
+        retained_ids: Rows the generic split cleanup must leave alone,
+            including the soft-deleted root executions.
+        root_by_execution_id: Root execution of every live row.
+        holder_trade_ids: Documented trades that hold a share.
+    """
+
+    retained_ids: set[uuid.UUID] = field(default_factory=set)
+    root_by_execution_id: dict[uuid.UUID, SplitRoot] = field(default_factory=dict)
+    holder_trade_ids: set[uuid.UUID] = field(default_factory=set)
 
 
 class ExecutionRepository:
@@ -702,11 +729,177 @@ class ExecutionRepository:
 
         return total_updated
 
+    async def consolidate_protected_split_families(
+        self,
+        user_id: uuid.UUID,
+        account_id: uuid.UUID,
+        protected_trade_ids: set[uuid.UUID],
+        override: bool = False,
+    ) -> ProtectedSplitFamilies:
+        """Keep the shares of documented trades and merge the rest of each family.
+
+        A family is an execution that was split plus all rows descending from
+        it. When a documented trade holds a live row of a family, that row is
+        kept, all other split rows are replaced by one remainder row and the
+        root execution stays soft-deleted. The live rows of the family then
+        sum to the root quantity, however often an import runs.
+
+        Args:
+            user_id: Owning user UUID.
+            account_id: Account UUID whose families are consolidated.
+            protected_trade_ids: Documented trades of the account.
+            override: When True, ``user_modified`` rows outside documented
+                trades are merged into the remainder as well.
+
+        Returns:
+            The protected families, empty when no documented trade holds a
+            split row.
+        """
+        families = ProtectedSplitFamilies()
+        if not protected_trade_ids:
+            return families
+
+        stmt = select(LogicalExecution).where(
+            LogicalExecution.user_id == user_id,
+            LogicalExecution.account_id == account_id,
+            LogicalExecution.origin == EXECUTION_ORIGIN_SPLIT,
+            LogicalExecution.parent_id.is_not(None),
+        )
+        split_rows = list((await self.session.execute(stmt)).scalars().all())
+        parent_by_id = {row.id: row.parent_id for row in split_rows}
+        members_by_root: dict[uuid.UUID, list[LogicalExecution]] = {}
+        for row in split_rows:
+            root_id = row.id
+            while (parent_id := parent_by_id.get(root_id)) is not None:
+                root_id = parent_id
+            members_by_root.setdefault(root_id, []).append(row)
+
+        for root_id, members in members_by_root.items():
+            live = [row for row in members if not row.deleted]
+            holder_ids = {row.trade_id for row in live if row.trade_id in protected_trade_ids}
+            if not holder_ids:
+                continue
+            root = await self.session.get(LogicalExecution, root_id)
+            if root is None:
+                continue
+            kept = [row for row in live if row.trade_id in holder_ids or (row.user_modified and not override)]
+            kept_ids = {row.id for row in kept}
+            for row in kept:
+                row.parent_id = root_id
+            await self.session.flush()
+
+            obsolete_ids = [row.id for row in members if row.id not in kept_ids]
+            for obsolete_batch in self.iter_batches(obsolete_ids):
+                await self.session.execute(delete(LogicalExecution).where(LogicalExecution.id.in_(obsolete_batch)))
+
+            replaced = [row for row in live if row.id not in kept_ids]
+            closing_part_left = not root.is_mixed_execution or await self._has_closing_part_left(kept, replaced)
+            remainder = await self._create_split_remainder(root, kept, closing_part_left=closing_part_left)
+            root_ref = SplitRoot(execution_id=root_id, source_id=root.source_id, quantity=root.quantity, pnl=root.pnl)
+            for row in [*kept, remainder] if remainder is not None else kept:
+                families.root_by_execution_id[row.id] = root_ref
+            families.holder_trade_ids.update(trade_id for trade_id in holder_ids if trade_id is not None)
+            families.retained_ids.add(root_id)
+
+        families.retained_ids.update(families.root_by_execution_id)
+        await self.session.flush()
+        return families
+
+    async def _has_closing_part_left(self, kept: list[LogicalExecution], replaced: list[LogicalExecution]) -> bool:
+        """Return whether the replaced rows of a position flip still close a trade.
+
+        A flip closes one or more trades and opens an opposite one. A row
+        closes its trade when both have opposite directions.
+        """
+        trade_ids = {row.trade_id for row in [*kept, *replaced] if row.trade_id is not None}
+        result = await self.session.execute(select(Trade.id, Trade.direction).where(Trade.id.in_(trade_ids)))
+        direction_by_trade_id = {trade_id: direction for trade_id, direction in result.all()}
+
+        def closes(row: LogicalExecution) -> bool:
+            return row.trade_id in direction_by_trade_id and direction_by_trade_id[row.trade_id] != row.direction
+
+        return any(closes(row) for row in replaced) or not any(closes(row) for row in kept)
+
+    async def _create_split_remainder(
+        self,
+        root: LogicalExecution,
+        kept: list[LogicalExecution],
+        *,
+        closing_part_left: bool,
+    ) -> LogicalExecution | None:
+        """Create the unassigned row for the part of *root* not covered by *kept*.
+
+        The aggregator reads a P&L value as "this execution closes a position"
+        and computes the P&L itself. A remainder that only opens the new
+        position of a flip must therefore not carry one.
+        """
+        quantity = root.quantity - sum((row.quantity for row in kept), Decimal("0"))
+        if quantity <= 0:
+            return None
+        pnl = root.pnl * quantity / root.quantity if root.pnl is not None and closing_part_left else None
+        return await self.create(
+            user_id=root.user_id,
+            account_id=root.account_id,
+            symbol=root.symbol,
+            conid=root.conid,
+            asset_class=root.asset_class,
+            direction=root.direction,
+            quantity=quantity,
+            price=root.price,
+            # An edited share can carry more commission than the broker reported.
+            commission=max(root.commission - sum((row.commission for row in kept), Decimal("0")), Decimal("0")),
+            executed_at=root.executed_at,
+            pnl=pnl,
+            currency=root.currency,
+            multiplier=root.multiplier,
+            origin=EXECUTION_ORIGIN_SPLIT,
+            is_mixed_execution=root.is_mixed_execution,
+            parent_id=root.id,
+            trade_id=None,
+            strike=root.strike,
+            expiry=root.expiry,
+            option_type=root.option_type,
+            open_close=root.open_close,
+        )
+
+    async def list_ids_in_broker_order(self, user_id: uuid.UUID, account_id: uuid.UUID) -> list[uuid.UUID]:
+        """Return live execution IDs in the order the broker executed them.
+
+        Split rows have no ``source_id`` and take the position of their root
+        execution. Within one split family unassigned rows come first, because
+        the shares held by an open trade are what is left of the position.
+
+        Args:
+            user_id: Owning user UUID.
+            account_id: Account UUID to read.
+
+        Returns:
+            Ordered execution IDs.
+        """
+        root = aliased(LogicalExecution)
+        stmt = (
+            select(LogicalExecution.id)
+            .outerjoin(root, LogicalExecution.parent_id == root.id)
+            .where(
+                LogicalExecution.user_id == user_id,
+                LogicalExecution.account_id == account_id,
+                LogicalExecution.deleted.is_(False),
+            )
+            .order_by(
+                LogicalExecution.executed_at.asc(),
+                func.coalesce(LogicalExecution.source_id, root.source_id).asc().nulls_last(),
+                and_(LogicalExecution.parent_id.is_not(None), LogicalExecution.trade_id.is_not(None)).asc(),
+                LogicalExecution.id.asc(),
+            )
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
     async def delete_split_children_for_account(
         self,
         user_id: uuid.UUID,
         account_id: uuid.UUID,
         override: bool = False,
+        retained_ids: set[uuid.UUID] | None = None,
     ) -> int:
         """Hard-delete all split-child executions for a user+account.
 
@@ -723,6 +916,7 @@ class ExecutionRepository:
             user_id: Owning user UUID.
             account_id: Account UUID whose split children are deleted.
             override: When True, also delete ``user_modified=True`` rows.
+            retained_ids: Rows of protected split families to leave alone.
 
         Returns:
             Number of rows deleted.
@@ -734,6 +928,8 @@ class ExecutionRepository:
         )
         if not override:
             stmt = stmt.where(LogicalExecution.user_modified.is_(False))
+        if retained_ids:
+            stmt = stmt.where(LogicalExecution.id.not_in(retained_ids))
         result = await self.session.execute(stmt)
         await self.session.flush()
         return int(getattr(result, "rowcount", 0))
@@ -743,6 +939,7 @@ class ExecutionRepository:
         user_id: uuid.UUID,
         account_id: uuid.UUID,
         override: bool = False,
+        retained_ids: set[uuid.UUID] | None = None,
     ) -> int:
         """Restore soft-deleted imported parent executions for a user+account.
 
@@ -761,6 +958,7 @@ class ExecutionRepository:
             account_id: Account UUID whose soft-deleted parents are restored.
             override: When True, restore parents even when a surviving split
                 child is ``user_modified=True``.
+            retained_ids: Rows of protected split families to leave alone.
 
         Returns:
             Number of rows restored.
@@ -786,6 +984,8 @@ class ExecutionRepository:
         )
         if not override:
             stmt = stmt.where(~protected_child_exists)
+        if retained_ids:
+            stmt = stmt.where(LogicalExecution.id.not_in(retained_ids))
         result = await self.session.execute(stmt)
         await self.session.flush()
         return int(getattr(result, "rowcount", 0))

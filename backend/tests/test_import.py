@@ -27,6 +27,7 @@ import pytest
 from app.core.exceptions import AccountNotFoundError, ImportParseError
 from app.models.trade import Trade
 from app.models.trade import AssetClass, Direction
+from app.repositories.execution import ProtectedSplitFamilies
 from app.schemas.corporate_action import CorporateActionCreateRequest
 from app.schemas.trade import TradeCreate
 from app.services.import_service import IMPORT_UPDATABLE_TRADE_FIELDS, ImportService
@@ -370,6 +371,7 @@ class TestImportService:
             user_id=user_id,
             account_id=account_id,
             override=True,
+            retained_ids=set(),
         )
         restore_parents.assert_not_awaited()
         delete_trades.assert_awaited_once()
@@ -504,6 +506,7 @@ class TestImportService:
             user_id=user_id,
             account_id=account_id,
             override=False,
+            retained_ids=set(),
         )
         restore_parents.assert_not_awaited()
         delete_trades.assert_awaited_once()
@@ -785,6 +788,10 @@ class TestImportService:
                     [],
                 ),
                 (
+                    "app.services.import_service.ExecutionRepository.consolidate_protected_split_families",
+                    ProtectedSplitFamilies(),
+                ),
+                (
                     "app.services.import_service.ExecutionRepository.delete_split_children_for_account",
                     0,
                 ),
@@ -916,6 +923,7 @@ class TestImportService:
                 ("app.services.import_service.ImportService._resolve_anchor_trade_ids", {0: protected_trade.id}),
                 ("app.services.import_service.ImportService._assign_position_ids_from_sources", None),
                 ("app.services.import_service.ExecutionRepository.list_by_trade_id", []),
+                ("app.services.import_service.ExecutionRepository.consolidate_protected_split_families", ProtectedSplitFamilies()),
                 ("app.services.import_service.ExecutionRepository.delete_split_children_for_account", 0),
                 ("app.services.import_service.ExecutionRepository.restore_split_parents_for_account", 0),
                 ("app.services.import_service.TradeRepository.delete_by_user_account", 0),
@@ -1067,6 +1075,7 @@ class TestImportService:
                 ("app.services.import_service.ImportService._assign_position_ids_from_sources", None),
                 ("app.services.import_service.ImportService._backfill_execution_trade_links", None),
                 ("app.services.import_service.ExecutionRepository.list_by_trade_id", []),
+                ("app.services.import_service.ExecutionRepository.consolidate_protected_split_families", ProtectedSplitFamilies()),
                 ("app.services.import_service.ExecutionRepository.delete_split_children_for_account", 0),
                 ("app.services.import_service.ExecutionRepository.restore_split_parents_for_account", 0),
                 ("app.services.import_service.ExecutionRepository.list_active_execution_contract_refs_by_trade_ids", []),

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- [backend] Later imports no longer take legs away from documented trades and their siblings when one broker execution belongs to several trades (`keep-split-legs-of-documented-trades`). The share of a documented trade stays in place, and the rest of the execution is merged into one row and distributed again on each import. Covers stocks, spreads, position flips, fills in the same second, and overwrite imports.
+- [backend] Selling part of an open documented trade no longer makes the rest of the position disappear. The rest stays open as its own trade and inherits journal, playbook, rating, and tags.
+- [backend] A documented trade no longer absorbs or blocks other positions of the same contract that were opened in the same second.
+- [backend] A spread that is closed in several orders (for example one of two contracts first) stays open until its last contract is closed. Later closing orders are matched to the same trade instead of being reported as unmatched, and the trade shows its complete P&L once it is closed. Spreads that were marked closed too early become open again on the next import with new executions, unless they are documented.
+
+### Changed
+- [backend] Overwrite imports (`overwrite_manually_edited=true`) keep manually edited execution shares that belong to a documented trade.
+
 ## [1.27.0] - 2026-12-22
 
 ### Added

@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.repositories.execution import ProtectedSplitFamilies
 from app.services.import_service import ImportService
 from app.services.brokers.contracts import BrokerType
 from tests.utils.broker_adapters import adapter_from_mock_parser
@@ -57,6 +58,8 @@ async def test_import_trades_with_overwrite_manually_edited(import_service):
     mock_parser.parse_raw.return_value = ([], [])
     mock_parser.warnings = []
 
+    import_service._exec_repo.consolidate_protected_split_families.return_value = ProtectedSplitFamilies()
+
     with patch("app.services.import_service.get_adapter", return_value=adapter_from_mock_parser(mock_parser)):
         await import_service.import_trades(
             content=b"<dummy />",
@@ -71,12 +74,14 @@ async def test_import_trades_with_overwrite_manually_edited(import_service):
     import_service._exec_repo.delete_split_children_for_account.assert_called_once_with(
         user_id=user_id,
         account_id=account_id,
-        override=True
+        override=True,
+        retained_ids=set(),
     )
     import_service._exec_repo.restore_split_parents_for_account.assert_called_once_with(
         user_id=user_id,
         account_id=account_id,
-        override=True
+        override=True,
+        retained_ids=set(),
     )
     import_service._trade_repo.delete_by_user_account.assert_called_once_with(
         user_id=user_id,

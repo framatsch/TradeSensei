@@ -21,7 +21,7 @@ import asyncio
 import logging
 import tracemalloc
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from functools import lru_cache
@@ -59,7 +59,7 @@ from app.repositories.broker_raw_transaction_repository import (
     BrokerRawTransactionRepository,
 )
 from app.repositories.corporate_action_repository import CorporateActionRepository
-from app.repositories.execution import ExecutionRepository, TradeContractRef
+from app.repositories.execution import ExecutionRepository, ProtectedSplitFamilies, SplitRoot, TradeContractRef
 from app.repositories.portfolio_repository import PortfolioRepository
 from app.repositories.trade_repository import TradeRepository
 from app.schemas.broker_raw_transaction import BrokerRawTransactionCreate
@@ -360,6 +360,7 @@ class ImportService:
             open_execution_ids=set(),
             trade_by_execution_id={},
         )
+        split_families = ProtectedSplitFamilies()
 
         # ── Raw-data pipeline ────────────────────────────────────────────────
         # Persist each execution as a BrokerRawTransaction and create a 1:1
@@ -492,17 +493,32 @@ class ImportService:
         # On a subsequent import those split children must be removed and the
         # original ``imported`` parents restored so the FIFO pass operates on
         # the complete, non-duplicated base-execution layer.
+        #
+        # Shares held by documented trades are the exception: those trades are
+        # isolated from the rebuild, so a purged share could not be recreated.
         if account_id is not None and should_rebuild_projection:
+            protected_trade_states = await self._trade_repo.list_protected_trade_states_by_user_account(
+                user_id=user_id,
+                account_id=account_id,
+            )
+            split_families = await self._exec_repo.consolidate_protected_split_families(
+                user_id=user_id,
+                account_id=account_id,
+                protected_trade_ids={trade_id for trade_id, _ in protected_trade_states},
+                override=overwrite_manually_edited,
+            )
             deleted_split = await self._exec_repo.delete_split_children_for_account(
                 user_id=user_id,
                 account_id=account_id,
                 override=overwrite_manually_edited,
+                retained_ids=split_families.retained_ids,
             )
             if deleted_split:
                 restored_parents = await self._exec_repo.restore_split_parents_for_account(
                     user_id=user_id,
                     account_id=account_id,
                     override=overwrite_manually_edited,
+                    retained_ids=split_families.retained_ids,
                 )
                 logger.debug(
                     "import_split_cleanup account=%s deleted_split=%d restored_parents=%d",
@@ -511,6 +527,10 @@ class ImportService:
                     restored_parents,
                 )
             await self._session.flush()
+            # The open combos were loaded with their legs before the cleanup;
+            # a partly closed one may still refer to a purged share.
+            for open_combo in open_combo_positions:
+                self._session.expire(open_combo, ["logical_executions"])
 
         # Rebuild the trade projection from scratch on every raw-pipeline
         # import, EXCEPT for trades backing still-open combo positions
@@ -542,12 +562,20 @@ class ImportService:
         if account_id is not None and should_rebuild_projection:
             preserved_trade_ids = [trade.id for trade in open_combo_positions]
             existing_trades = await self._trade_repo.list_by_user_account(user_id, account_id)
-            existing_trades_by_key = {(t.broker_conid, t.opened_at): t for t in existing_trades}
-            existing_trades_by_id = {t.id: t for t in existing_trades}
             protected_snapshot = await self._resolve_protected_execution_snapshot(
                 user_id=user_id,
                 account_id=account_id,
             )
+            # Trades split from one purchase share contract and opening time, as
+            # do fills in the same second. A documented trade that owns
+            # executions is isolated or found through them, so it must neither
+            # absorb nor block another position through this fallback key.
+            isolated_trade_ids = set(protected_snapshot.trade_by_execution_id.values())
+            existing_trades_by_key = {(t.broker_conid, t.opened_at): t for t in existing_trades if t.id not in isolated_trade_ids}
+            isolated_keys = {(t.broker_conid, t.opened_at) for t in existing_trades if t.id in isolated_trade_ids}
+            other_protected_keys = {(t.broker_conid, t.opened_at) for t in existing_trades if t.is_manually_edited and t.id not in isolated_trade_ids}
+            manually_edited_keys = manually_edited_keys - (isolated_keys - other_protected_keys)
+            existing_trades_by_id = {t.id: t for t in existing_trades}
             manual_standin_trade_contract_refs = await self._exec_repo.list_manual_standin_contract_refs_by_user_account(
                 user_id=user_id,
                 account_id=account_id,
@@ -563,7 +591,12 @@ class ImportService:
             account_id=account_id,
             include_existing_trade_ids=(has_open_combo_seed_positions and should_rebuild_projection),
             excluded_execution_ids=protected_snapshot.closed_execution_ids,
+            split_roots=split_families.root_by_execution_id,
         )
+        if account_id is not None and split_families.root_by_execution_id:
+            broker_order = await self._exec_repo.list_ids_in_broker_order(user_id, account_id)
+            rank_by_id: dict[uuid.UUID | str | None, int] = {execution_id: rank for rank, execution_id in enumerate(broker_order)}
+            parsed_trades.sort(key=lambda row: rank_by_id[row.source_execution_id])
 
         # Run FIFO aggregation from the logical layer only.
         # Do not seed with existing trades in DB; for raw-pipeline imports we
@@ -584,6 +617,9 @@ class ImportService:
         combo_build_result = build_combo_positions(
             [*seed_combo_trades, *parsed_trades],
             protected_contracts=protected_snapshot.closed_contracts,
+            fixed_trade_by_execution_id={
+                execution_id: protected_snapshot.trade_by_execution_id[execution_id] for execution_id in protected_snapshot.open_execution_ids
+            },
         )
         # Use the enhanced aggregation to track source executions
         # for split-aware linking.
@@ -632,11 +668,22 @@ class ImportService:
 
                 anchor_trade_id = anchor_trade_id_by_index.get(i)
                 existing_trade = existing_trades_by_id.get(anchor_trade_id) if anchor_trade_id is not None else None
-                if existing_trade is None:
+
+                # Documented open trade this position was split from, if any.
+                split_from_trade_id = next(
+                    (
+                        protected_snapshot.trade_by_execution_id[allocation.execution_id]
+                        for allocation in trades_with_sources[i].source_executions
+                        if isinstance(allocation.execution_id, uuid.UUID) and allocation.execution_id in protected_snapshot.open_execution_ids
+                    ),
+                    None,
+                )
+                # The open rest of a documented trade becomes a trade of its own.
+                if existing_trade is None and split_from_trade_id is None:
                     existing_trade = existing_trades_by_key.get(match_key)
 
                 if existing_trade is None:
-                    if match_key in manually_edited_keys:
+                    if match_key in manually_edited_keys and split_from_trade_id is None:
                         trades_skipped_manually_edited += 1
                         trades_protected_skipped += 1
                         create_warnings.append(
@@ -684,6 +731,12 @@ class ImportService:
                 )
                 try:
                     persisted_trade = await self._trade_repo.create(trade_with_owner)
+                    if split_from_trade_id is not None:
+                        await self._trade_repo.inherit_documentation(
+                            source_trade_id=split_from_trade_id,
+                            target=persisted_trade,
+                            user_id=user_id,
+                        )
                     # Store the created trade in the TradeCreateWithSources object
                     if i < len(trades_with_sources):
                         trades_with_sources[i].created_trade = persisted_trade
@@ -694,11 +747,26 @@ class ImportService:
                     logger.warning(msg)
                     create_warnings.append(msg)
 
+            # An execution of a documented open trade keeps its link unless a
+            # partial close divided it or gave it to the open rest.
+            open_execution_users: dict[uuid.UUID, set[uuid.UUID]] = {}
+            for tws in trades_with_sources:
+                if tws.created_trade is None:
+                    continue
+                for allocation in tws.source_executions:
+                    if isinstance(allocation.execution_id, uuid.UUID) and allocation.execution_id in protected_snapshot.open_execution_ids:
+                        open_execution_users.setdefault(allocation.execution_id, set()).add(tws.created_trade.id)
+            divided_execution_ids = {
+                execution_id
+                for execution_id, trade_ids in open_execution_users.items()
+                if trade_ids != {protected_snapshot.trade_by_execution_id[execution_id]}
+            }
+
             # Backfill trade_id in logical executions using split-aware linking
             await self._backfill_execution_trade_links(
                 trades_with_sources,
                 user_id,
-                protected_execution_ids=(protected_snapshot.closed_execution_ids | protected_snapshot.open_execution_ids),
+                protected_execution_ids=(protected_snapshot.closed_execution_ids | (protected_snapshot.open_execution_ids - divided_execution_ids)),
             )
             for trade_source in trades_with_sources:
                 trade_create = trade_source.trade_create
@@ -1811,12 +1879,14 @@ class ImportService:
         account_id: uuid.UUID | None,
         include_existing_trade_ids: bool = False,
         excluded_execution_ids: set[uuid.UUID] | None = None,
+        split_roots: Mapping[uuid.UUID, SplitRoot] | None = None,
     ) -> list[TradeCreate]:
         """Collect converted TradeCreate rows from paged logical executions.
 
         Args:
             user_id: Owning user UUID.
             account_id: Optional account UUID filter.
+            split_roots: Root execution of each row of a protected split family.
 
         Returns:
             Converted trades in execution-time order.
@@ -1827,6 +1897,7 @@ class ImportService:
             account_id=account_id,
             include_existing_trade_ids=include_existing_trade_ids,
             excluded_execution_ids=excluded_execution_ids,
+            split_roots=split_roots,
         ):
             collected.extend(trade_batch)
         return collected
@@ -1837,12 +1908,14 @@ class ImportService:
         account_id: uuid.UUID | None,
         include_existing_trade_ids: bool = False,
         excluded_execution_ids: set[uuid.UUID] | None = None,
+        split_roots: Mapping[uuid.UUID, SplitRoot] | None = None,
     ) -> AsyncIterator[list[TradeCreate]]:
         """Yield converted TradeCreate rows in bounded batches.
 
         Args:
             user_id: Owning user UUID.
             account_id: Optional account UUID filter.
+            split_roots: Root execution of each row of a protected split family.
 
         Yields:
             Lists of converted :class:`TradeCreate` rows.
@@ -1859,7 +1932,9 @@ class ImportService:
                 return
             trade_batch = logical_executions_to_trade_creates(cast(list[ExecutionLike], logical_batch))
 
-            raw_ids = [row.source_id for row in logical_batch if row.source_id]
+            roots = split_roots or {}
+            source_id_by_row = {row.id: roots[row.id].source_id if row.id in roots else row.source_id for row in logical_batch}
+            raw_ids = [source_id for source_id in source_id_by_row.values() if source_id]
             combo_meta_by_raw_id = await self._raw_repo.get_combo_order_meta_by_raw_ids(raw_ids)
 
             excluded_ids = excluded_execution_ids or set()
@@ -1867,12 +1942,19 @@ class ImportService:
             for logical_row, trade_row in zip(logical_batch, trade_batch, strict=False):
                 if logical_row.id in excluded_ids:
                     continue
-                source_id = logical_row.source_id
+                source_id = source_id_by_row[logical_row.id]
+                root = roots.get(logical_row.id)
+                if root is not None and root.pnl is not None and logical_row.open_close == "C":
+                    # The broker P&L is stored on one share only.
+                    trade_row.pnl = root.pnl * logical_row.quantity / root.quantity
                 if source_id:
                     combo_meta = combo_meta_by_raw_id.get(source_id)
                     if combo_meta is not None:
                         trade_row.broker_order_id = cast(str | None, combo_meta.get("order_id"))
-                        trade_row.net_cash = cast(Decimal | None, combo_meta.get("net_cash"))
+                        net_cash = cast(Decimal | None, combo_meta.get("net_cash"))
+                        if root is not None and net_cash is not None:
+                            net_cash = net_cash * logical_row.quantity / root.quantity
+                        trade_row.net_cash = net_cash
                 trade_row.open_close = logical_row.open_close
                 if include_existing_trade_ids:
                     trade_row.db_trade_id = logical_row.trade_id

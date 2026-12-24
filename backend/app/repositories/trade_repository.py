@@ -1030,6 +1030,32 @@ class TradeRepository:
         await self._session.flush()
         return len(updated)
 
+    async def inherit_documentation(self, *, source_trade_id: uuid.UUID, target: Trade, user_id: uuid.UUID) -> None:
+        """Copy the documentation of a trade to a trade that was split from it.
+
+        Copies the fields that also propagate between open siblings: journal,
+        playbook, rating and tags. Does nothing when none of them is set.
+
+        Args:
+            source_trade_id: Documented trade to copy from.
+            target: Newly created trade that receives the documentation.
+            user_id: UUID of the owning user.
+        """
+        source = await self.get_by_id(source_trade_id, user_id)
+        if source is None:
+            return
+        taxonomy_stmt = select(TradeTaxonomy.taxonomy_id).where(TradeTaxonomy.trade_id == source_trade_id)
+        taxonomy_ids = list((await self._session.execute(taxonomy_stmt)).scalars().all())
+        if source.journal is None and source.playbook_id is None and source.user_rating is None and not taxonomy_ids:
+            return
+        target.journal = source.journal
+        target.playbook_id = source.playbook_id
+        target.user_rating = source.user_rating
+        target.is_manually_edited = True
+        if taxonomy_ids:
+            await self._set_taxonomies(target, taxonomy_ids)
+        await self._session.flush()
+
     async def propagate_metadata_to_open_position_group(
         self,
         *,
