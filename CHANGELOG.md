@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.28.1] - 2026-12-24
+
 ### Changed
 - [backend] The tools that change trades (`get_trade_legs`, `close_trade`, `edit_trade_leg`) are now part of the normal MCP connection `/mcp`, so that no second connection is needed. They are listed only for tokens with "Allow changing trades" and marked as reading or changing data, so that a client can ask for approval per tool.
 
@@ -1004,7 +1006,8 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.28.0...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.28.1...HEAD
+[1.28.1]: https://github.com/framatsch/TradeSensei/compare/v1.28.0...v1.28.1
 [1.28.0]: https://github.com/framatsch/TradeSensei/compare/v1.27.2...v1.28.0
 [1.27.2]: https://github.com/framatsch/TradeSensei/compare/v1.27.1...v1.27.2
 [1.27.1]: https://github.com/framatsch/TradeSensei/compare/v1.27.0...v1.27.1
