@@ -280,7 +280,7 @@ def build_combo_positions(
             for position in open_positions
             if position.symbol == symbol
             and position.contract_set == contract_set
-            and not position.close_legs
+            and not position.anomalous_close_attached
             and (position.remaining_units is None or position.remaining_units > Decimal("0"))
         ]
 
@@ -288,7 +288,7 @@ def build_combo_positions(
             # Ratio spread (mismatched per-leg quantities) — cannot split
             # unit-by-unit; fall back to exact whole-order matching only.
             matched_position = next(
-                (position for position in candidates if position.quantities_by_conid == quantities_by_conid),
+                (position for position in candidates if not position.close_legs and position.quantities_by_conid == quantities_by_conid),
                 None,
             )
             if matched_position is not None:
@@ -342,12 +342,15 @@ def build_combo_positions(
         legs = [*position.open_legs, *position.close_legs]
         opened_at = min(leg.opened_at for leg in position.open_legs)
         closed_at: datetime | None = None
-        if position.close_legs and not position.anomalous_close_attached:
+        # A partly closed position stays open, without realized P&L, until its
+        # last unit is closed. Later closing orders keep matching it.
+        is_closed = position.remaining_units == Decimal("0") and not position.anomalous_close_attached
+        if is_closed:
             closed_at = max(leg.opened_at for leg in position.close_legs)
 
         total_commission = sum(((leg.commission or Decimal("0")) for leg in legs), Decimal("0"))
         closing_pnls = [leg.pnl for leg in position.close_legs if leg.pnl is not None]
-        pnl = sum(closing_pnls, Decimal("0")) if closing_pnls and not position.anomalous_close_attached else None
+        pnl = sum(closing_pnls, Decimal("0")) if closing_pnls and is_closed else None
         net_pnl = (pnl - total_commission) if pnl is not None else None
 
         combo_trade = TradeCreate(
