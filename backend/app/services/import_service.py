@@ -562,19 +562,20 @@ class ImportService:
         if account_id is not None and should_rebuild_projection:
             preserved_trade_ids = [trade.id for trade in open_combo_positions]
             existing_trades = await self._trade_repo.list_by_user_account(user_id, account_id)
-            # Trades split from one purchase share contract and opening time.
-            # A documented trade that holds such a share must neither absorb
-            # nor block its siblings through this fallback key.
-            holder_trade_ids = split_families.holder_trade_ids
-            existing_trades_by_key = {(t.broker_conid, t.opened_at): t for t in existing_trades if t.id not in holder_trade_ids}
-            holder_keys = {(t.broker_conid, t.opened_at) for t in existing_trades if t.id in holder_trade_ids}
-            other_protected_keys = {(t.broker_conid, t.opened_at) for t in existing_trades if t.is_manually_edited and t.id not in holder_trade_ids}
-            manually_edited_keys = manually_edited_keys - (holder_keys - other_protected_keys)
-            existing_trades_by_id = {t.id: t for t in existing_trades}
             protected_snapshot = await self._resolve_protected_execution_snapshot(
                 user_id=user_id,
                 account_id=account_id,
             )
+            # Trades split from one purchase share contract and opening time, as
+            # do fills in the same second. A documented trade that owns
+            # executions is isolated or found through them, so it must neither
+            # absorb nor block another position through this fallback key.
+            isolated_trade_ids = set(protected_snapshot.trade_by_execution_id.values())
+            existing_trades_by_key = {(t.broker_conid, t.opened_at): t for t in existing_trades if t.id not in isolated_trade_ids}
+            isolated_keys = {(t.broker_conid, t.opened_at) for t in existing_trades if t.id in isolated_trade_ids}
+            other_protected_keys = {(t.broker_conid, t.opened_at) for t in existing_trades if t.is_manually_edited and t.id not in isolated_trade_ids}
+            manually_edited_keys = manually_edited_keys - (isolated_keys - other_protected_keys)
+            existing_trades_by_id = {t.id: t for t in existing_trades}
             manual_standin_trade_contract_refs = await self._exec_repo.list_manual_standin_contract_refs_by_user_account(
                 user_id=user_id,
                 account_id=account_id,
@@ -616,6 +617,9 @@ class ImportService:
         combo_build_result = build_combo_positions(
             [*seed_combo_trades, *parsed_trades],
             protected_contracts=protected_snapshot.closed_contracts,
+            fixed_trade_by_execution_id={
+                execution_id: protected_snapshot.trade_by_execution_id[execution_id] for execution_id in protected_snapshot.open_execution_ids
+            },
         )
         # Use the enhanced aggregation to track source executions
         # for split-aware linking.
@@ -664,8 +668,6 @@ class ImportService:
 
                 anchor_trade_id = anchor_trade_id_by_index.get(i)
                 existing_trade = existing_trades_by_id.get(anchor_trade_id) if anchor_trade_id is not None else None
-                if existing_trade is None:
-                    existing_trade = existing_trades_by_key.get(match_key)
 
                 # Documented open trade this position was split from, if any.
                 split_from_trade_id = next(
@@ -676,6 +678,9 @@ class ImportService:
                     ),
                     None,
                 )
+                # The open rest of a documented trade becomes a trade of its own.
+                if existing_trade is None and split_from_trade_id is None:
+                    existing_trade = existing_trades_by_key.get(match_key)
 
                 if existing_trade is None:
                     if match_key in manually_edited_keys and split_from_trade_id is None:
@@ -743,7 +748,7 @@ class ImportService:
                     create_warnings.append(msg)
 
             # An execution of a documented open trade keeps its link unless a
-            # partial close divided it between that trade and a new one.
+            # partial close divided it or gave it to the open rest.
             open_execution_users: dict[uuid.UUID, set[uuid.UUID]] = {}
             for tws in trades_with_sources:
                 if tws.created_trade is None:
@@ -751,7 +756,11 @@ class ImportService:
                 for allocation in tws.source_executions:
                     if isinstance(allocation.execution_id, uuid.UUID) and allocation.execution_id in protected_snapshot.open_execution_ids:
                         open_execution_users.setdefault(allocation.execution_id, set()).add(tws.created_trade.id)
-            divided_execution_ids = {execution_id for execution_id, trade_ids in open_execution_users.items() if len(trade_ids) > 1}
+            divided_execution_ids = {
+                execution_id
+                for execution_id, trade_ids in open_execution_users.items()
+                if trade_ids != {protected_snapshot.trade_by_execution_id[execution_id]}
+            }
 
             # Backfill trade_id in logical executions using split-aware linking
             await self._backfill_execution_trade_links(

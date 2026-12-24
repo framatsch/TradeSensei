@@ -60,7 +60,7 @@ Alternatives:
 
 ### D2: Holders of a share are not a fallback match target
 
-Trades from one purchase share contract and opening time, which is the fallback key for matching. Documented trades that hold a row of a protected family are removed from that lookup and from the skip check. Open documented trades are still found through their own execution. The restriction to holders keeps all other matching unchanged.
+Trades from one purchase share contract and opening time, which is the fallback key for matching. Documented trades that hold a row of a protected family are removed from that lookup and from the skip check. Open documented trades are still found through their own execution. The same applies to every documented trade that owns executions, because it is either isolated from the rebuild or found through them. Another position with the same key, for example from a fill in the same second, is always a different trade. Documented trades without executions are matched as before.
 
 ### D3: The remainder carries the root's data
 
@@ -73,7 +73,7 @@ Two special cases:
 
 ### D4: Partial sale of an open documented trade
 
-Two places drop the rest today: the skip check treats it as protected, and the linking step never splits an execution of a documented trade. The skip check no longer applies to a position that is built from an execution of an open documented trade. The linking step may split such an execution when it is used by more than one trade and the documented trade keeps one part.
+Two places drop the rest today: the skip check treats it as protected, and the linking step never splits an execution of a documented trade. The skip check no longer applies to a position that is built from an execution of an open documented trade. The linking step may split such an execution when it is used by more than one trade and the documented trade keeps one part. It may also move an execution that only the open rest uses, which happens when a merged trade owns several purchases.
 
 The documented trade becomes the closed part, as it does today.
 
@@ -91,7 +91,9 @@ Documented trades stay isolated during an overwrite import, so removing their sh
 
 - [A manually changed quantity on a kept row makes the remainder too large or too small] → The remainder is never negative. Only edited split rows are affected.
 - [A split row that was merged by hand with another execution is not recognised as a share] → The quantity is counted twice, as it is today. Rare; left unchanged.
-- [An older purchase arrives after a flip whose closing part is documented] → The trade closed by the rest of the flip has no P&L until the next import, which recognises the closing part. Rare; accepted.
+- [An edited share carries more commission than the broker reported] → The remainder gets no commission instead of a negative one, which would stop the import.
+- [Open trades merged by hand are divided again by the next import] → Each part keeps its own execution and the documentation. Before this change the parts were left with wrong quantities.
+- [An older purchase arrives after a flip whose closing part is documented] → The trade closed by the rest of the flip has no P&L until the next import, which recognises the closing part. The same happens when an undocumented trade closed by such a flip is deleted. Rare; accepted.
 - [A sale larger than all known purchases, with a documented trade involved] → The surplus is linked to the undocumented trade instead of being reported. Existing behaviour for incomplete history.
 - [Hidden effect on large real histories] → Golden files and the sequential import regression must pass unchanged. A run against a copy of real data before release is recommended.
 

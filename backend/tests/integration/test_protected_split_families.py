@@ -88,6 +88,7 @@ class _Fill:
             "currency": "USD",
             "external_id": f"F-{self.key}",
             "position_effect": _GENERIC_EFFECT[self.effect],
+            **({"realized_pnl": self.pnl} if self.effect != "O" else {}),
         }
 
     def schwab(self) -> dict[str, object]:
@@ -618,3 +619,111 @@ async def test_consolidate_ignores_families_without_documented_trade(db_session:
     assert await repo.consolidate_protected_split_families(world.user.id, world.account.id, set()) == ProtectedSplitFamilies()
     assert await repo.consolidate_protected_split_families(world.user.id, world.account.id, {uuid.uuid4()}) == ProtectedSplitFamilies()
     assert await world.state() == expected
+
+
+# ─── Unusual documented trades ────────────────────────────────────────────────
+
+
+async def test_share_with_higher_commission_than_reported_does_not_break_import(db_session: AsyncSession) -> None:
+    world = await _world(db_session)
+    fills = (_BUY_50_A, _BUY_50_B, _SELL_100)
+    await world.run_import(*fills)
+    documented = (await world.trades())[0]
+    await world.document(documented)
+    share = next(leg for leg in await world.legs(documented.id) if leg.open_close == "C")
+    share.commission, share.user_modified = Decimal("1.5"), True
+    await db_session.flush()
+
+    for overwrite in (False, True):
+        await world.run_import(*fills, _other(1), overwrite=overwrite)
+        assert await world.state() == [_closed("50", "500", "498.5"), _closed("50", "400", "399")]
+
+
+@pytest.mark.parametrize("last_sales", [(60,), (25, 35)])
+async def test_documented_trade_of_the_same_second_leaves_siblings_alone(db_session: AsyncSession, last_sales: tuple[int, ...]) -> None:
+    """A closed documented trade with the same opening time does not absorb a rebuilt one."""
+    world = await _world(db_session)
+    fills = [
+        _Fill(60, "01", 50, "100.0"),
+        _Fill(61, "01", 100, "100.0"),
+        _Fill(62, "02", -50, "110.0", "C", "500"),
+        _Fill(63, "03", -40, "110.0", "C", "400"),
+        *(_Fill(64 + index, f"0{4 + index}", -size, "110.0", "C", str(size * 10)) for index, size in enumerate(last_sales)),
+    ]
+    await world.run_import(*fills)
+    before = await world.state()
+    assert [state.quantity for state in before] == [50, 40, *last_sales]
+    for trade in (await world.trades())[:2]:
+        await world.document(trade)
+
+    for later in (1, 2):
+        await world.run_import(*fills, *[_other(n) for n in range(1, later + 1)])
+        assert await world.state() == before
+
+
+@pytest.mark.parametrize("second_day", ["01", "02"], ids=["same_second", "next_day"])
+async def test_partial_sale_of_merged_trade_gives_the_rest_its_execution(db_session: AsyncSession, second_day: str) -> None:
+    world = await _world(db_session)
+    fills = [_Fill(70, "01", 50, "100.0"), _Fill(71, second_day, 50, "100.0")]
+    await world.run_import(*fills)
+    merged = await TradeService(db_session).merge_trades([trade.id for trade in await world.trades()], world.user.id)
+    db_session.expire_all()
+    for row in (world.user, world.portfolio, world.account):
+        await db_session.refresh(row)
+    await world.document((await world.trades())[0])
+
+    fills.append(_Fill(72, "05", -50, "110.0", "C", "500"))
+    await world.run_import(*fills)
+    assert await world.state() == [_closed("50", "500", "498"), _open("50")]
+    assert merged.id in {trade.id for trade in await world.trades()}
+    assert [trade.journal for trade in await world.trades()] == ["documented", "documented"]
+
+    await world.run_import(*fills, _Fill(73, "06", -50, "112.0", "C", "600"))
+    assert await world.state() == [_closed("50", "500", "498"), _closed("50", "600", "598")]
+
+
+@pytest.mark.parametrize("last_sales", [(60,), (25, 35)])
+async def test_open_documented_trade_of_the_same_second_is_not_overwritten(db_session: AsyncSession, last_sales: tuple[int, ...]) -> None:
+    world = await _world(db_session)
+    fills = [
+        _Fill(80, "01", 100, "100.0"),
+        _Fill(81, "01", 50, "100.0"),
+        _Fill(82, "02", -40, "110.0", "C", "400"),
+        *(_Fill(83 + index, f"0{3 + index}", -size, "110.0", "C", str(size * 10)) for index, size in enumerate(last_sales)),
+    ]
+    await world.run_import(*fills)
+    before = await world.state()
+    trades = await world.trades()
+    assert [state.quantity for state in before] == [40, *last_sales, 50]
+    await world.document(trades[0], "closed")
+    await world.document(trades[-1], "open")
+    documented_ids = (trades[0].id, trades[-1].id)
+
+    for later in (1, 2):
+        await world.run_import(*fills, *[_other(n) for n in range(1, later + 1)])
+        assert await world.state() == before
+        trades = await world.trades()
+        assert [trade.journal for trade in trades] == ["closed", *[None] * len(last_sales), "open"]
+        assert (trades[0].id, trades[-1].id) == documented_ids
+
+
+async def test_rest_of_merged_trade_does_not_replace_trade_of_the_same_second(db_session: AsyncSession) -> None:
+    world = await _world(db_session)
+    fills = [_Fill(90, "01", 100, "100.0"), _Fill(91, "02", 50, "100.0"), _Fill(92, "02", 50, "101.0")]
+    await world.run_import(*fills)
+    trades = await world.trades()
+    first_id = trades[0].id
+    second = next(trade for trade in trades[1:] if trade.entry_price == 100)
+    other_id = next(trade.id for trade in trades[1:] if trade.entry_price == 101)
+    await TradeService(db_session).merge_trades([first_id, second.id], world.user.id)
+    db_session.expire_all()
+    for row in (world.user, world.portfolio, world.account):
+        await db_session.refresh(row)
+    await world.document(next(trade for trade in await world.trades() if trade.id == first_id), "plan")
+
+    await world.run_import(*fills, _Fill(93, "05", -100, "110.0", "C", "1000"))
+
+    by_price = {(trade.opened_at.day, int(trade.entry_price or 0)): trade for trade in await world.trades()}
+    assert {key: trade.journal for key, trade in by_price.items()} == {(1, 100): "plan", (2, 100): "plan", (2, 101): None}
+    assert by_price[(2, 101)].id == other_id
+    assert await world.state() == [_closed("100", "1000", "998"), _open("50"), _open("50")]

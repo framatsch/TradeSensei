@@ -19,6 +19,7 @@ reference model of the unit harness, so both layers share one definition.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -45,6 +46,16 @@ def _orders(opens: tuple[int, ...], closes: tuple[int, ...]) -> list[tuple[_Fill
         *(_order(f"o{index}", 1 + index, units, "O") for index, units in enumerate(opens)),
         *(_order(f"c{index}", 5 + index, units, "C", unit_pnls(index)) for index, units in enumerate(closes)),
     ]
+
+
+def _single_fills(order: tuple[_Fill, _Fill]) -> list[_Fill]:
+    """Return the same order executed in fills of one contract each."""
+    fills = []
+    for leg in order:
+        units = abs(leg.quantity)
+        for number in range(units):
+            fills.append(replace(leg, key=leg.key * 10 + number, quantity=leg.quantity // units, pnl=str(Decimal(leg.pnl) / units)))
+    return fills
 
 
 def _expected(opens: tuple[int, ...], closes: tuple[int, ...]) -> list[_State]:
@@ -153,3 +164,70 @@ async def test_later_import_reopens_spread_that_was_closed_too_early(db_session:
     await world.run_import(*first, *second, _other(1))
 
     assert await _state(world) == _expected((2,), (1,))
+
+
+@pytest.mark.parametrize("documented", [(0,), (1,), (0, 1)], ids=["first", "second", "both"])
+@pytest.mark.parametrize(("opens", "closes"), [((2, 2), (3, 1)), ((2, 2), (1, 3)), ((2, 1), (1, 2)), ((3, 2), (2, 2, 1))])
+async def test_shared_close_does_not_fragment(db_session: AsyncSession, opens: tuple[int, ...], closes: tuple[int, ...], documented: tuple[int, ...]) -> None:
+    """Later imports neither move nor divide the share of a documented spread."""
+    world = await _world(db_session)
+    orders = _orders(opens, closes)
+    before_last = [fill for order in orders[:-1] for fill in order]
+    await world.run_import(*before_last)
+    executions = await world.live_executions()
+    trades = await world.trades("SPY")
+    for index in documented:
+        await world.document(trades[index], f"plan {index}")
+
+    for later in (1, 2, 3):
+        await world.run_import(*before_last, *[_other(n) for n in range(1, later + 1)])
+        assert await _state(world) == _expected(opens, closes[:-1])
+        assert await world.live_executions() == executions
+
+    result = await world.run_import(*before_last, *orders[-1])
+    assert result.warnings == []
+    assert await _state(world) == _expected(opens, closes)
+    assert [trade.journal for trade in await world.trades("SPY")] == [f"plan {index}" if index in documented else None for index in range(len(opens))]
+
+
+async def test_older_order_imported_later_does_not_take_documented_close(db_session: AsyncSession) -> None:
+    world = await _world(db_session)
+    known = [*_order("o1", 2, 2, "O"), *_order("o2", 3, 2, "O"), *_order("c0", 8, 3, "C", unit_pnls(0))]
+    await world.run_import(*known)
+    documented = (await world.trades("SPY"))[1]
+    await world.document(documented, "plan")
+
+    await world.run_import(*_order("o0", 1, 2, "O"), *known)
+
+    trades = await world.trades("SPY")
+    assert [(state.status, state.closing) for state in await _state(world)] == [("closed", 4), ("open", 0), ("open", 2)]
+    assert [trade.journal for trade in trades] == [None, None, "plan"]
+    assert trades[2].id == documented.id
+
+
+@pytest.mark.parametrize("documented", [(0,), (1,), (0, 1)], ids=["first", "second", "both"])
+@pytest.mark.parametrize(("opens", "closes"), [((2, 2), (3, 1)), ((1, 3), (3, 1)), ((2, 5), (6, 1))])
+async def test_shared_close_in_single_fills_is_not_disturbed_by_rounding(
+    db_session: AsyncSession, opens: tuple[int, ...], closes: tuple[int, ...], documented: tuple[int, ...]
+) -> None:
+    """Shares such as one third are stored rounded; their sum still counts as whole contracts."""
+    world = await _world(db_session)
+    orders = _orders(opens, closes)
+    fills = [*(fill for order in orders[:-2] for fill in order), *_single_fills(orders[-2])]
+
+    def outcome(states: list[_State]) -> list[tuple[str, Decimal | None, Decimal, Decimal]]:
+        # Eight stored decimals per share leave the P&L about a millionth off.
+        return [(state.status, None if state.pnl is None else round(state.pnl, 4), round(state.opening, 6), round(state.closing, 6)) for state in states]
+
+    await world.run_import(*fills)
+    executions = await world.live_executions()
+    trades = await world.trades("SPY")
+    for index in documented:
+        await world.document(trades[index])
+    for later in (1, 2, 3):
+        await world.run_import(*fills, *[_other(n) for n in range(1, later + 1)], overwrite=later == 3)
+        assert outcome(await _state(world)) == outcome(_expected(opens, closes[:-1]))
+        assert await world.live_executions() == executions
+
+    await world.run_import(*fills, *orders[-1])
+    assert outcome(await _state(world)) == outcome(_expected(opens, closes))

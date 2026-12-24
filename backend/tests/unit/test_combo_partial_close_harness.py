@@ -20,6 +20,7 @@ close up to four spreads.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -197,3 +198,21 @@ def test_build_combo_positions_ratio_spread_present_does_not_reuse_partly_closed
 
     closing = sum(allocation.quantity_used for allocation in result.combo_trades[0].source_executions if str(allocation.execution_id).startswith("close"))
     assert closing <= 4
+
+
+@pytest.mark.unit
+def test_build_combo_positions_mixed_order_of_open_trade_is_still_reported() -> None:
+    """Reserved closing legs must not turn a mixed order into a plain opening order."""
+    trade_id = uuid.uuid4()
+    rows = [
+        _leg("mixed", conid, units, _START, opening=opening, pnl=None if opening else Decimal(1)).model_copy(update={"source_execution_id": uuid.uuid4()})
+        for conid in ("short", "long")
+        for opening, units in ((True, 2), (False, 1))
+    ]
+    fixed = {row.source_execution_id: trade_id for row in rows if isinstance(row.source_execution_id, uuid.UUID)}
+
+    result = build_combo_positions(rows, fixed_trade_by_execution_id=fixed)
+
+    assert result.combo_trades == []
+    assert len(result.warnings) == 1
+    assert "mixed" in result.warnings[0]

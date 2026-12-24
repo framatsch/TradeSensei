@@ -846,7 +846,8 @@ class ExecutionRepository:
             direction=root.direction,
             quantity=quantity,
             price=root.price,
-            commission=root.commission - sum((row.commission for row in kept), Decimal("0")),
+            # An edited share can carry more commission than the broker reported.
+            commission=max(root.commission - sum((row.commission for row in kept), Decimal("0")), Decimal("0")),
             executed_at=root.executed_at,
             pnl=pnl,
             currency=root.currency,
