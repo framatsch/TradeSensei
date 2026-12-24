@@ -11,30 +11,21 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Separate MCP endpoint with the tools that change trades.
+"""MCP tools that change trades.
 
-It has its own tool list, so that a client can connect the documentation tools
-without these, and it needs a token with the permission ``can_edit_trades``.
+``app.api.mcp`` offers them next to the documentation tools, but only to a token
+with the permission ``can_edit_trades``.
 """
 
 import uuid
 from functools import partial
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.mcp import _handle_streamable_request
-from app.core.database import get_session
-from app.core.deps import get_trade_editing_pat
 from app.core.exceptions import ExecutionNotFoundError, TradeNotFoundError
-from app.models.pat import PersonalAccessToken
 from app.schemas.trade_edit import CloseTradeParams, EditTradeLegParams, GetTradeLegsParams
 from app.services.trade_edit_service import TradeEditService
-
-router = APIRouter(prefix="/mcp", tags=["mcp"])
 
 
 async def _handle_get_trade_legs(user_id: uuid.UUID, db: AsyncSession, arguments: dict[str, Any], token_id: uuid.UUID) -> dict[str, Any]:
@@ -71,7 +62,11 @@ _PREVIEW_NOTE = (
     "Show the preview to the user before you repeat the call with the code."
 )
 
-_TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
+# Clients use these hints to ask the user before a tool that changes trades runs.
+_READ_ONLY = {"readOnlyHint": True}
+_CHANGES_TRADES = {"readOnlyHint": False, "destructiveHint": True}
+
+TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
     "get_trade_legs": {
         "description": (
             "Return a trade with its legs, the contracts that are still open, and executions of the same contracts that belong to no trade. "
@@ -85,6 +80,7 @@ _TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
         },
         "handler": _handle_get_trade_legs,
         "mutating": False,
+        "annotations": _READ_ONLY,
     },
     "close_trade": {
         "description": (
@@ -130,6 +126,7 @@ _TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
         },
         "handler": _handle_close_trade,
         "mutating": True,
+        "annotations": _CHANGES_TRADES,
     },
     "edit_trade_leg": {
         "description": (
@@ -157,31 +154,11 @@ _TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
         },
         "handler": _handle_edit_trade_leg,
         "mutating": True,
+        "annotations": _CHANGES_TRADES,
     },
 }
 
 
-@router.post(
-    "/trade-editing",
-    summary="MCP Streamable HTTP transport for changing trades",
-    response_model=None,
-    responses={
-        401: {"description": "Missing or invalid PAT."},
-        403: {"description": "The PAT does not have the permission to change trades."},
-    },
-)
-async def mcp_trade_editing(
-    request: Request,
-    pat: Annotated[PersonalAccessToken, Depends(get_trade_editing_pat)],
-    db: Annotated[AsyncSession, Depends(get_session)],
-) -> JSONResponse | StreamingResponse:
-    """Handle MCP messages for the trade editing tools (POST /mcp/trade-editing)."""
-    user_id, token_id = pat.user_id, pat.id
-    # SET LOCAL takes no parameters; the value is always a UUID. Same pattern as get_session_with_rls.
-    await db.execute(text(f"SET LOCAL app.current_user_id = '{user_id}'"))  # noqa: S608
-    tools = {name: {**tool, "handler": partial(tool["handler"], token_id=token_id)} for name, tool in _TRADE_EDITING_TOOLS.items()}
-    return await _handle_streamable_request(request, user_id=user_id, db=db, tools=tools, server_name="Trade Sensei Trade Editing")
-
-
-# Applied edits write their own audit event with the trade id.
-mcp_trade_editing.audit_metadata = {"skip_audit": True}  # type: ignore[attr-defined]
+def trade_editing_tools(token_id: uuid.UUID) -> dict[str, dict[str, Any]]:
+    """Return the tools with their handlers bound to the token, which the audit entry of an edit names."""
+    return {name: {**tool, "handler": partial(tool["handler"], token_id=token_id)} for name, tool in TRADE_EDITING_TOOLS.items()}

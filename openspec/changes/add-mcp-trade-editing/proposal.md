@@ -6,8 +6,8 @@ The main case comes from IBKR paper trading. A spread often cannot be closed as 
 
 ## What Changes
 
-- A second MCP interface at `POST /mcp/trade-editing` with its own tool list. It is added to the agent as its own connector. The existing interface keeps its tools and never offers editing.
-- A permission on the access token, "Allow changing trades". It is off by default, and existing tokens do not get it. Without it the server refuses the new interface.
+- Tools of their own for changing trades, in the MCP connection the user already has. The client can ask for approval per tool, so documenting and changing trades are allowed separately.
+- A permission on the access token, "Allow changing trades". It is off by default, and existing tokens do not get it. Without it the connection neither lists nor runs these tools.
 - Three tools:
   - `get_trade_legs` shows a trade with its legs and what is still open.
   - `close_trade` closes a trade, including a leg that is still open at the broker. It takes in the separate trades that the import built from the closing fills.
@@ -22,7 +22,7 @@ Not included: deleting, partial close, creating trades, stop loss and take profi
 
 ### New Capabilities
 
-- `mcp-trade-editing`: the separate interface, its permission check, its tools, and their safety rules.
+- `mcp-trade-editing`: the tools that change trades, their permission check, and their safety rules.
 
 ### Modified Capabilities
 
@@ -31,7 +31,7 @@ Not included: deleting, partial close, creating trades, stop loss and take profi
 
 ## Impact
 
-- **Backend:** `app/api/mcp.py` (shared dispatch takes a tool list), a new `app/api/mcp_trade_editing.py`, a new `app/services/trade_edit_service.py`, `app/core/deps.py`, token model, schema, repository and service, `app/services/execution.py`, and one optional parameter on `TradeService.merge_trades`.
+- **Backend:** `app/api/mcp.py` (tools depend on the token), a new `app/api/mcp_trade_editing.py`, a new `app/services/trade_edit_service.py`, `app/core/deps.py`, token model, schema, repository and service, `app/services/execution.py`, and one optional parameter on `TradeService.merge_trades`.
 - **Database:** one Alembic migration with one boolean column on `personal_access_tokens`.
 - **Frontend:** one checkbox when creating a token, one column in the token list, help text, regenerated API client.
 - **Unchanged:** import pipeline, aggregator, broker adapters, existing MCP tools, merging in the web UI.

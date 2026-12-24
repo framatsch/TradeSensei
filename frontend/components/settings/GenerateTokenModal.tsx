@@ -120,9 +120,8 @@ export function GenerateTokenModal({ onClose, onCreated }: GenerateTokenModalPro
                 Allow changing trades
               </label>
               <p id="token-can-edit-trades-hint" className="mt-0.5 text-xs text-muted-foreground">
-                Lets an agent close trades and correct their legs through{" "}
-                <code className="font-mono">/mcp/trade-editing</code>. Documenting trades works without
-                it. Cannot be changed later, so use a separate token for this address.
+                Lets an agent also close trades and correct their legs. Documenting trades works without
+                it. Cannot be changed later.
               </p>
             </div>
           </div>

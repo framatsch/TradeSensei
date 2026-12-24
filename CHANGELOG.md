@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- [backend] The tools that change trades (`get_trade_legs`, `close_trade`, `edit_trade_leg`) are now part of the normal MCP connection `/mcp`, so that no second connection is needed. They are listed only for tokens with "Allow changing trades" and marked as reading or changing data, so that a client can ask for approval per tool.
+
+### Removed
+- [backend] The separate MCP endpoint `POST /mcp/trade-editing` from 1.28.0.
+
 ## [1.28.0] - 2026-12-24
 
 ### Added

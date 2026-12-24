@@ -29,7 +29,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.api.mcp import router as mcp_router
-from app.api.mcp_trade_editing import router as mcp_trade_editing_router
 from app.api.v1.router import router as v1_router
 from app.core.audit_middleware import AuditMiddleware
 from app.core.config import settings
@@ -123,7 +122,6 @@ def create_app() -> FastAPI:
 
     if settings.MCP_ENABLED:
         application.include_router(mcp_router)
-        application.include_router(mcp_trade_editing_router)
 
     return application
 

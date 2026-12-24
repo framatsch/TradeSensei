@@ -18,7 +18,7 @@ A self-hosted platform for statistical analysis and visualization of your tradin
 - **Playbooks & metadata** — strategy playbooks (Markdown rules, target win rate, tags, links), taxonomy tags, typed annotation metrics, Model Book gallery, and a Metadata Correlation Explorer. New accounts are seeded with sensible defaults.
 - **Daily check-in & psychology** — pre/post-session notes, market phase, and per-trade psychological annotations.
 - **Portfolios & multi-user** — analytics scope to the active portfolio; isolated user data; JWT, Google OAuth 2.0, or custom OIDC (e.g. Authentik).
-- **MCP server & PATs** — expose trade data to AI agents via the Model Context Protocol (`/mcp/sse`), secured by revocable Personal Access Tokens. Changing trades is a separate, optional endpoint (`/mcp/trade-editing`) with its own token permission.
+- **MCP server & PATs** — expose trade data to AI agents via the Model Context Protocol (`/mcp/sse`), secured by revocable Personal Access Tokens. Tools that change trades need a token with an extra permission.
 - **REST API** — OpenAPI spec at `/docs`.
 
 ---

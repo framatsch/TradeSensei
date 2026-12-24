@@ -3452,7 +3452,7 @@ export type PatGenerateRequest = {
     /**
      * Can Edit Trades
      *
-     * Allow this token to change trades through the trade editing MCP endpoint. Cannot be changed later.
+     * Allow this token to change trades through MCP. Cannot be changed later.
      */
     can_edit_trades?: boolean;
 };
@@ -3502,7 +3502,7 @@ export type PatGenerateResponse = {
     /**
      * Can Edit Trades
      *
-     * Whether the token may change trades through the trade editing MCP endpoint.
+     * Whether the token may change trades through MCP.
      */
     can_edit_trades: boolean;
     /**
@@ -3558,7 +3558,7 @@ export type PatRead = {
     /**
      * Can Edit Trades
      *
-     * Whether the token may change trades through the trade editing MCP endpoint.
+     * Whether the token may change trades through MCP.
      */
     can_edit_trades: boolean;
 };
@@ -14375,31 +14375,6 @@ export type McpMessagesMcpMessagesPostErrors = {
 export type McpMessagesMcpMessagesPostError = McpMessagesMcpMessagesPostErrors[keyof McpMessagesMcpMessagesPostErrors];
 
 export type McpMessagesMcpMessagesPostResponses = {
-    /**
-     * Successful Response
-     */
-    200: unknown;
-};
-
-export type McpTradeEditingMcpTradeEditingPostData = {
-    body?: never;
-    path?: never;
-    query?: never;
-    url: '/mcp/trade-editing';
-};
-
-export type McpTradeEditingMcpTradeEditingPostErrors = {
-    /**
-     * Missing or invalid PAT.
-     */
-    401: unknown;
-    /**
-     * The PAT does not have the permission to change trades.
-     */
-    403: unknown;
-};
-
-export type McpTradeEditingMcpTradeEditingPostResponses = {
     /**
      * Successful Response
      */

@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
+from app.api.mcp_trade_editing import TRADE_EDITING_TOOLS, trade_editing_tools
 from app.core.config import settings
 from app.core.constants import (
     EMOTION_MAX_LENGTH,
@@ -41,7 +42,7 @@ from app.core.constants import (
     NOTE_MAX_LENGTH,
 )
 from app.core.database import get_session
-from app.core.deps import get_current_user_from_pat
+from app.core.deps import get_current_user_from_pat, get_valid_pat
 from app.core.exceptions import (
     AnnotationDefinitionNotFoundError,
     AnnotationDefinitionValidationError,
@@ -55,6 +56,7 @@ from app.models.annotation_definition import AnnotationDefinition
 from app.models.checkin_annotation import CheckinAnnotation
 from app.models.checkin_taxonomy import CheckinTaxonomy
 from app.models.daily_checkin import DailyCheckin
+from app.models.pat import PersonalAccessToken
 from app.models.playbook import Playbook
 from app.models.playbook_taxonomy import PlaybookTaxonomy
 from app.models.portfolio import Portfolio
@@ -90,10 +92,10 @@ _ACTIVE_STREAMS: dict[str, tuple[uuid.UUID, asyncio.Queue[str]]] = {}
 
 
 async def _get_mcp_session_with_rls(
-    current_user: Annotated[User, Depends(get_current_user_from_pat)],
+    pat: Annotated[PersonalAccessToken, Depends(get_valid_pat)],
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> AsyncGenerator[tuple[User, AsyncSession]]:
-    uid = str(current_user.id)
+) -> AsyncGenerator[tuple[PersonalAccessToken, AsyncSession]]:
+    uid = str(pat.user_id)
     # asyncpg/psycopg do not support parameterised SET LOCAL statements, so an
     # f-string is the only option. `uid` is always a UUID (hex chars + dashes),
     # making SQL injection impossible here. Same pattern as get_session_with_rls
@@ -101,7 +103,7 @@ async def _get_mcp_session_with_rls(
     await session.execute(
         text(f"SET LOCAL app.current_user_id = '{uid}'")  # noqa: S608
     )
-    yield current_user, session
+    yield pat, session
 
 
 class AdvancedTradeSearchParams(BaseModel):
@@ -2489,14 +2491,21 @@ def _sse_event_stream(
     )
 
 
+def _tools_for_token(pat: PersonalAccessToken) -> dict[str, dict[str, Any]]:
+    """Return the tools a token may use. The ones that change trades need its permission."""
+    if not pat.can_edit_trades:
+        return _TOOL_REGISTRY
+    return {**_TOOL_REGISTRY, **trade_editing_tools(pat.id)}
+
+
 async def _dispatch_jsonrpc(
     payload: dict[str, Any],
-    user_id: uuid.UUID,
+    pat: PersonalAccessToken,
     db: AsyncSession,
-    tools: dict[str, dict[str, Any]] = _TOOL_REGISTRY,
-    server_name: str = "Trade Sensei MCP",
 ) -> dict[str, Any]:
-    """Shared JSON-RPC dispatch logic for all MCP transports and endpoints."""
+    """Shared JSON-RPC dispatch logic for both legacy and Streamable HTTP transports."""
+    user_id = pat.user_id
+    available_tools = _tools_for_token(pat)
     if payload.get("jsonrpc") != "2.0":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2517,7 +2526,7 @@ async def _dispatch_jsonrpc(
             "id": message_id,
             "result": {
                 "protocolVersion": "2024-11-05",
-                "serverInfo": {"name": server_name, "version": "1.0"},
+                "serverInfo": {"name": "Trade Sensei MCP", "version": "1.0"},
                 "capabilities": {"tools": {}},
             },
         }
@@ -2534,18 +2543,19 @@ async def _dispatch_jsonrpc(
         return {}
 
     if method == "tools/list":
-        tool_list = [
+        tools = [
             {
                 "name": name,
                 "description": tool["description"],
                 "inputSchema": tool["inputSchema"],
+                **({"annotations": tool["annotations"]} if "annotations" in tool else {}),
             }
-            for name, tool in tools.items()
+            for name, tool in available_tools.items()
         ]
         return {
             "jsonrpc": "2.0",
             "id": message_id,
-            "result": {"tools": tool_list},
+            "result": {"tools": tools},
         }
 
     if method == "tools/call":
@@ -2573,7 +2583,13 @@ async def _dispatch_jsonrpc(
                 "error": _tool_error(-32602, "arguments must be an object"),
             }
 
-        tool = tools.get(tool_name)
+        tool = available_tools.get(tool_name)
+        if tool is None and tool_name in TRADE_EDITING_TOOLS:
+            return {
+                "jsonrpc": "2.0",
+                "id": message_id,
+                "error": _tool_error(-32602, "This token is not allowed to change trades. The user can create one with this permission in the settings."),
+            }
         if tool is None:
             return {
                 "jsonrpc": "2.0",
@@ -2641,7 +2657,7 @@ async def _dispatch_jsonrpc(
 )
 async def mcp_streamable(
     request: Request,
-    mcp_context: Annotated[tuple[User, AsyncSession], Depends(_get_mcp_session_with_rls)],
+    mcp_context: Annotated[tuple[PersonalAccessToken, AsyncSession], Depends(_get_mcp_session_with_rls)],
 ) -> JSONResponse | StreamingResponse:
     """Handle MCP Streamable HTTP transport (POST /mcp).
 
@@ -2650,19 +2666,6 @@ async def mcp_streamable(
     - An SSE stream wrapping the response when ``Accept`` includes
       ``text/event-stream`` (used by some MCP clients).
     """
-    current_user, db = mcp_context
-    return await _handle_streamable_request(request, user_id=current_user.id, db=db)
-
-
-async def _handle_streamable_request(
-    request: Request,
-    *,
-    user_id: uuid.UUID,
-    db: AsyncSession,
-    tools: dict[str, dict[str, Any]] = _TOOL_REGISTRY,
-    server_name: str = "Trade Sensei MCP",
-) -> JSONResponse | StreamingResponse:
-    """Read one JSON-RPC message from the request body and answer it as JSON or as an SSE stream."""
     try:
         payload: dict[str, Any] = await request.json()
     except Exception:
@@ -2671,12 +2674,12 @@ async def _handle_streamable_request(
             status_code=400,
         )
 
+    pat, db = mcp_context
+
     result = await _dispatch_jsonrpc(
         payload=payload,
-        user_id=user_id,
+        pat=pat,
         db=db,
-        tools=tools,
-        server_name=server_name,
     )
 
     # Notification (no id) — respond with 202 No Content
@@ -2728,7 +2731,7 @@ async def mcp_sse(
 )
 async def mcp_messages(
     payload: dict[str, Any],
-    mcp_context: Annotated[tuple[User, AsyncSession], Depends(_get_mcp_session_with_rls)],
+    mcp_context: Annotated[tuple[PersonalAccessToken, AsyncSession], Depends(_get_mcp_session_with_rls)],
     session_id: str | None = Query(default=None, description="MCP session identifier"),
 ) -> Response:
     if not session_id or session_id not in _ACTIVE_STREAMS:
@@ -2737,10 +2740,10 @@ async def mcp_messages(
             detail="Invalid or missing session_id. The SSE stream must be opened first.",
         )
 
-    current_user, db = mcp_context
+    pat, db = mcp_context
 
     stream_owner, queue = _ACTIVE_STREAMS[session_id]
-    if stream_owner != current_user.id:
+    if stream_owner != pat.user_id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Session belongs to a different user.",
@@ -2748,7 +2751,7 @@ async def mcp_messages(
 
     result = await _dispatch_jsonrpc(
         payload=payload,
-        user_id=current_user.id,
+        pat=pat,
         db=db,
     )
 

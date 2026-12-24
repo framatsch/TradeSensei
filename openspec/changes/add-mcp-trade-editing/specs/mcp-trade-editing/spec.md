@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
-### Requirement: Separate interface for changing trades
-The system SHALL serve the trade editing tools only at `POST /mcp/trade-editing`, with a tool list of its own. The existing interface SHALL neither list nor execute them. `MCP_ENABLED=false` SHALL switch off both.
+### Requirement: Tools for changing trades in the MCP connection
+The system SHALL offer the trade editing tools in the existing MCP connection, on every transport, as tools of their own next to the documentation tools. It SHALL mark `get_trade_legs` as read-only and the other two as changing data, so that a client can ask for approval per tool.
 
 | Tool | Input | Answer |
 |---|---|---|
@@ -9,28 +9,20 @@ The system SHALL serve the trade editing tools only at `POST /mcp/trade-editing`
 | `close_trade` | `trade_id`, `closing_trade_ids`, `prices` (list of `contract`, `price`, `commission`), `closed_at`, `confirm` | `applied`, `before`, `after`, `warnings`, `confirm` |
 | `edit_trade_leg` | `leg_id`, any of `price`, `quantity`, `commission`, `executed_at`, `pnl`, and `confirm` | as above |
 
-#### Scenario: Tool lists are separate
-- **WHEN** a token with the permission calls `tools/list` on both interfaces
-- **THEN** `/mcp/trade-editing` SHALL list exactly these three tools and `/mcp` SHALL list none of them
-
-#### Scenario: Editing tool called by name on the existing interface
-- **WHEN** any token calls `close_trade` through `POST /mcp` or through `/mcp/messages`
-- **THEN** the answer SHALL be the error for an unknown tool and no trade SHALL change
-
-#### Scenario: MCP switched off
-- **WHEN** `MCP_ENABLED` is `false`
-- **THEN** `/mcp/trade-editing` SHALL answer 404
+#### Scenario: One connection
+- **WHEN** a token with the permission calls `tools/list` at `/mcp`
+- **THEN** the answer SHALL contain the documentation tools and these three tools with their hints
 
 ### Requirement: Editing needs the token permission
-The system SHALL refuse every request to `/mcp/trade-editing` with 403 if the token does not have the trade editing permission, before reading the message.
+The system SHALL neither list nor run the trade editing tools for a token without the trade editing permission.
 
 #### Scenario: Token without the permission
-- **WHEN** such a token sends `initialize`, `tools/list`, `tools/call` or an unreadable message to `/mcp/trade-editing`
-- **THEN** the answer SHALL be 403 and no trade SHALL change
-- **THEN** the documentation tools at `/mcp` SHALL still work with the same token
+- **WHEN** such a token calls `tools/list`, or calls `close_trade` by name through `POST /mcp` or `/mcp/messages`
+- **THEN** the list SHALL NOT contain the tools, the call SHALL be refused with the reason, and no trade SHALL change
+- **THEN** the documentation tools SHALL still work with the same token
 
 #### Scenario: Invalid token
-- **WHEN** a revoked, expired or unknown token calls `/mcp/trade-editing`
+- **WHEN** a revoked, expired or unknown token calls `/mcp`
 - **THEN** the answer SHALL be 401
 
 ### Requirement: Preview and confirmation before writing
@@ -164,8 +156,8 @@ An edit SHALL be refused if afterwards more is closed than opened, or a contract
 - **THEN** the call SHALL be refused and nothing SHALL change
 
 ### Requirement: Audit of applied edits
-Every applied edit SHALL write one audit event with user, trade and token id. It SHALL NOT contain prices, quantities or P&L. Previews and refused edits SHALL NOT write one.
+Every applied edit SHALL write one audit event of its own with user, trade and token id, in addition to the general entry of the request. It SHALL NOT contain prices, quantities or P&L. Previews and refused edits SHALL NOT write one.
 
 #### Scenario: Previewed and applied close
 - **WHEN** `close_trade` is previewed and then applied
-- **THEN** exactly one audit event SHALL exist, and it SHALL be `trade.closed`
+- **THEN** exactly one `trade.closed` event SHALL exist

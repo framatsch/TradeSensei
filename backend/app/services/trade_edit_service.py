@@ -43,7 +43,7 @@ from app.utils.split_adjust import execution_effective_date
 
 logger = logging.getLogger(__name__)
 
-TRADE_EDITING_PATH = "/mcp/trade-editing"
+_MCP_PATH = "/mcp"
 
 _PNL_PRECISION = Decimal("0.00000001")
 
@@ -213,7 +213,7 @@ class TradeEditService:
             request_id=generate_request_id(),
             status_code=200,
             method="POST",
-            path=TRADE_EDITING_PATH,
+            path=_MCP_PATH,
             metadata={"user_id": str(user_id), "trade_id": str(trade_id), "token_id": str(token_id)},
         )
         if account_id is not None:

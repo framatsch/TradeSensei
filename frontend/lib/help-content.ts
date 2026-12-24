@@ -603,9 +603,9 @@ export const HELP_SECTIONS: HelpSection[] = [
         id: "mcp-trade-editing",
         label: "Changing Trades via MCP",
         summary:
-          "A separate MCP connection lets an agent close trades and correct their legs, if you allow it.",
+          "An agent can close trades and correct their legs, if you allow it.",
         detail:
-          "The normal MCP address /mcp only documents trades. The address /mcp/trade-editing offers three more tools: show the legs of a trade, close a trade, and correct a leg. It needs a token with \"Allow changing trades\" ticked. Use a separate token for it, so that you can revoke it and your agent can still document trades.\n\nTypical case: you bought back the short leg of a spread and leave the worthless long leg open at the broker. The agent takes the imported buyback into the spread and books out the long leg at 0, so the trade is closed with its complete P&L. No order is placed.\n\nEvery change is shown as a preview first and is only stored after a confirmation. Later imports do not overwrite it, except a \"fresh start\" import, which rebuilds the whole account.",
+          "With a token that has \"Allow changing trades\" ticked, your MCP connection offers three more tools: show the legs of a trade, close a trade, and correct a leg. With any other token the agent can only document trades. Many MCP clients let you decide per tool, so you can approve each change and let the agent document freely.\n\nTypical case: you bought back the short leg of a spread and leave the worthless long leg open at the broker. The agent takes the imported buyback into the spread and books out the long leg at 0, so the trade is closed with its complete P&L. No order is placed.\n\nEvery change is shown as a preview first and is only stored after a confirmation. Later imports do not overwrite it, except a \"fresh start\" import, which rebuilds the whole account.",
       },
       {
         id: "mcp-ai-prompts",

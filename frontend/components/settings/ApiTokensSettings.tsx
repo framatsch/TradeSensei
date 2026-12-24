@@ -71,10 +71,9 @@ export function ApiTokensSettings() {
               </li>
             </ul>
             <p>
-              Agents document trades at <code className="font-mono text-foreground">/mcp</code>. Closing trades and
-              correcting legs is a separate connection at{" "}
-              <code className="font-mono text-foreground">/mcp/trade-editing</code> and needs a token with
-              &quot;Allow changing trades&quot;.
+              Agents connect at <code className="font-mono text-foreground">/mcp</code> to document trades. Closing
+              trades and correcting legs uses the same connection and needs a token with &quot;Allow changing
+              trades&quot;.
             </p>
             <a
               href="/help#mcp-integration"

@@ -33,13 +33,13 @@ The spec was reviewed by Antigravity against the code. Every finding was checked
 
 ## Decisions
 
-### D1: Own endpoint plus token permission
+### D1: One connection, own tools, token permission
 
-The new endpoint has its own tool list. `_dispatch_jsonrpc` gets the tool list as a parameter. Because the lists are separate, the existing transports answer "Unknown tool" for editing tools, whatever the token may do. The new endpoint has no legacy SSE variant.
+The tools are part of the existing MCP connection, over all its transports. `tools/list` contains them only for a token with `can_edit_trades`. A call without the permission is refused with a message that names the reason, so that the agent can tell the user.
 
-The token gets a column `can_edit_trades`, `false` by default. The new endpoint checks it before reading the message and answers 403. It is set when a token is created and cannot be changed later; creating tokens needs a login in the web UI, not a token. The guide recommends a separate token for the new connector, so that revoking it leaves journaling untouched.
+The column is `false` by default. It is set when a token is created and cannot be changed later; creating tokens needs a login in the web UI, not a token. The tools carry the MCP hints `readOnlyHint` and `destructiveHint`, so that a client can ask the user before a tool that changes trades runs.
 
-*Alternatives:* a filter inside the one endpoint cannot be refused as a connector. A server-wide switch would be a third place to configure the same thing.
+*Rejected:* a separate endpoint `/mcp/trade-editing`, released in 1.28.0. It needed a second connector in the client. The user wants one connection in which changing trades is a separate action to approve.
 
 ### D2: `close_trade` books out what is still open
 
@@ -95,7 +95,7 @@ The P&L of a spread is the sum of the values stored on its closing legs. The P&L
 
 ### D8: Audit
 
-Applied edits write `trade.closed` or `execution.updated` with user, trade and token ids. No prices, quantities or P&L, as required by the audit policy. The route is excluded from the automatic audit entry for POST requests, as other routes with their own entry are. For this the token check returns the token, not only the user.
+Applied edits write `trade.closed` or `execution.updated` with user, trade and token ids. No prices, quantities or P&L, as required by the audit policy. The general audit entry that every MCP request writes stays as it is. For the token id the token check returns the token, not only the user.
 
 ## Risks / Trade-offs
 

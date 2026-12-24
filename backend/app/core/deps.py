@@ -196,7 +196,7 @@ async def get_current_user_from_pat(
     return pat.owner
 
 
-async def get_trade_editing_pat(
+async def get_valid_pat(
     request: Request,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None,
@@ -204,11 +204,5 @@ async def get_trade_editing_pat(
     ],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PersonalAccessToken:
-    """Authenticate a personal access token and require its permission to change trades."""
-    pat = await _authenticate_pat(request, credentials, session)
-    if not pat.can_edit_trades:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This token is not allowed to change trades.",
-        )
-    return pat
+    """Authenticate a personal access token and return it, for callers that check its permissions."""
+    return await _authenticate_pat(request, credentials, session)

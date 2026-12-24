@@ -38,3 +38,10 @@
 - [x] 6.1 Update `docs/mcp-client-integration.md`: second connector, separate token, tools, preview, "fresh start", and the wrong "Scope" step; update `help-content.ts`
 - [x] 6.2 Add the changelog entry
 - [x] 6.3 Run ruff, `mypy --strict`, the full backend suite, and frontend lint, types and tests
+
+## 7. One connection instead of two
+
+- [x] 7.1 Offer the tools at `/mcp` and over the legacy transport for tokens with the permission, with hints; remove `/mcp/trade-editing`
+- [x] 7.2 Test list and call with and without the permission on both transports
+- [x] 7.3 Regenerate the API client; correct settings text, help, guide, README and changelog
+- [x] 7.4 Run ruff, `mypy --strict`, the full backend suite, and frontend lint, types and tests

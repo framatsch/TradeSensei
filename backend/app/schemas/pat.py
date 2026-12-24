@@ -35,7 +35,7 @@ class PatGenerateRequest(BaseModel):
     )
     can_edit_trades: bool = Field(
         default=False,
-        description="Allow this token to change trades through the trade editing MCP endpoint. Cannot be changed later.",
+        description="Allow this token to change trades through MCP. Cannot be changed later.",
         examples=[False],
     )
 
@@ -51,7 +51,7 @@ class PatRead(BaseModel):
     expires_at: AwareDatetime | None = Field(..., description="UTC token expiry timestamp, or null if no expiry.")
     is_revoked: bool = Field(..., description="Whether the token has been revoked.")
     last_used_at: AwareDatetime | None = Field(..., description="UTC timestamp of last successful use, if any.")
-    can_edit_trades: bool = Field(..., description="Whether the token may change trades through the trade editing MCP endpoint.")
+    can_edit_trades: bool = Field(..., description="Whether the token may change trades through MCP.")
 
 
 class PatGenerateResponse(PatRead):

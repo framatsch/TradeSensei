@@ -175,24 +175,12 @@ Sets or clears the linked playbook of a trade.
 
 ## Changing Trades
 
-The tools above document trades. Tools that change the trades themselves are on a separate endpoint, so that you can connect one without the other:
+The tools above document trades. Three more tools change the trades themselves: `get_trade_legs`, `close_trade`, and `edit_trade_leg`. They are part of the same connection, so you do not need a second one.
 
-| Endpoint | Purpose | Token |
-|---|---|---|
-| `POST /mcp` (and the legacy `/mcp/sse`) | Search and document trades | Any valid token |
-| `POST /mcp/trade-editing` | Close trades and correct their legs | Token created with **Allow changing trades** |
-
-- A token without the permission gets `403 Forbidden` on `/mcp/trade-editing` and keeps working on `/mcp`.
-- The permission is set when the token is created and cannot be changed later. Existing tokens do not have it.
-- Use a separate token for this endpoint. If you revoke it, journaling is not affected.
-- The endpoint supports Streamable HTTP only, not the legacy SSE transport.
+- They need a token created with **Allow changing trades**. With any other token they are not listed, and a call is refused. Documenting trades works either way.
+- The permission is set when the token is created and cannot be changed later. Existing tokens do not have it. Create a new token and replace the old one in your MCP client.
+- The tools are marked as reading or changing data. If your client supports approval per tool, set `close_trade` and `edit_trade_leg` to ask every time, and allow the documentation tools.
 - None of these tools places an order at the broker.
-
-```bash
-claude mcp add --transport http tradesensei-trade-editing \
-  http://localhost:8000/mcp/trade-editing \
-  --header "Authorization: Bearer <YOUR_TRADE_EDITING_PAT>"
-```
 
 ### Preview and confirmation
 
@@ -288,7 +276,7 @@ Look at the chart on trade 5e4ab6b2-e0be-4a08-8878-8a449026f8e2, check it agains
 ```
 *(Uses: `get_trade` + `get_trade_attachments` + `get_strategy_playbook` + `add_trade_note`)*
 
-**Close a spread whose long leg stays open:** (trade editing connection)
+**Close a spread whose long leg stays open:**
 ```text
 I bought back the short leg of my SPY put spread. The long leg is worthless and stays open at the broker. Close the trade in Trade Sensei and show me the preview first.
 ```
@@ -401,7 +389,7 @@ claude mcp add tradesensei \
 1. Log in to the Trade Sensei web UI.
 2. Navigate to **Settings → API & Tokens**.
 3. Click **Generate New Token**.
-4. Give the token a descriptive name (e.g., `MCP Integration`) and choose when it expires. Leave **Allow changing trades** off unless the token is for the [trade editing connection](#changing-trades).
+4. Give the token a descriptive name (e.g., `MCP Integration`) and choose when it expires. Tick **Allow changing trades** only if the agent may also [close and correct trades](#changing-trades).
 5. Click **Generate**. The token will be displayed **once** – copy it safely.
 6. Store the token in a secure location (e.g., password manager) and treat it like a password.
 
