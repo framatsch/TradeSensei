@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [frontend] A new token comes with a ready configuration for Claude Desktop, the Claude connector, and Claude Code. "How do I connect a client?" in the settings shows the same with a placeholder.
+
+### Changed
+- [frontend] The dialog to generate and edit tokens is wider and shows permissions and accounts side by side, so that it needs no scrolling on a computer.
+
+### Fixed
+- [docs] The instructions for Claude Desktop named a package that does not exist.
+
 ## [1.29.0] - 2026-12-26
 
 ### Added

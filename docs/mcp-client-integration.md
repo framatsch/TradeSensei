@@ -407,44 +407,55 @@ I bought back the short leg of my SPY put spread. The long leg is worthless and 
 - `search_trades_advanced` page size maximum is 200 results.
 - `annotation_filters` require either a `symbol` filter or a full `date_from` + `date_to` range.
 
-### Claude Desktop Configuration (using SSE Proxy)
+## Connecting a Client
 
-Create or edit `claude_desktop_config.json` to include the following `sse_proxy` block. This tells Claude Desktop to launch the official `@modelcontextprotocol/sse-proxy` which translates stdio to the MCP SSE endpoint and injects the PAT.
+The web UI shows these snippets with your address: with the new token right after you generate it, and with a placeholder under **Settings → API & Tokens → How do I connect a client?**. Below, replace `https://trades.example.com` with your address and `<YOUR_TOKEN>` with your token. In the local setup the address is `http://localhost:8000/mcp`.
+
+### Claude Desktop
+
+Open **Settings → Developer → Edit Config**, add this to `claude_desktop_config.json`, and restart Claude Desktop. The file only supports local programs, so [`mcp-remote`](https://github.com/geelen/mcp-remote) forwards the requests. It needs Node.js.
 
 ```json
 {
-  "sse_proxy": {
-    "command": "npx",
-    "args": [
-      "-y",
-      "@modelcontextprotocol/sse-proxy",
-      "http://localhost:8000/mcp/sse"
-    ],
-    "env": {
-      "AUTHORIZATION": "Bearer <YOUR_PAT>"
+  "mcpServers": {
+    "tradesensei": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://trades.example.com/mcp",
+        "--header",
+        "Authorization:${AUTH_HEADER}"
+      ],
+      "env": {
+        "AUTH_HEADER": "Bearer <YOUR_TOKEN>"
+      }
     }
   }
 }
 ```
 
-Replace `<YOUR_PAT>` with the token generated in the previous section.
+Write `Authorization:${AUTH_HEADER}` without a space, because Claude Desktop on Windows breaks arguments with spaces. If your server has no HTTPS and is not on the same computer, also add `"--allow-http"` to `args`.
 
-### OpenCode Configuration Example
+### Claude Connector
 
-For OpenCode, set the `AUTHORIZATION` environment variable before invoking the client:
+If your server can be reached from the internet, you need no local program. In Claude, open **Settings → Connectors → Add custom connector** and enter:
+
+| Field | Value |
+|---|---|
+| URL | `https://trades.example.com/mcp` |
+| Request header, name | `Authorization` |
+| Request header, value | `Bearer <YOUR_TOKEN>` |
+
+### Claude Code
 
 ```bash
-export AUTHORIZATION="Bearer <YOUR_PAT>"
-opencode --mcp http://localhost:8000/mcp/sse
+claude mcp add --transport http tradesensei https://trades.example.com/mcp --header "Authorization: Bearer <YOUR_TOKEN>"
 ```
 
-### Claude Configuration Example
-```bash
-claude mcp add tradesensei \
-  npx mcp-remote http://localhost:8000/mcp/sse \
-  --header "Authorization: Bearer  <YOUR_PAT>"
-```
+### Other Clients
 
+Use the address with `/mcp`, the transport "Streamable HTTP", and the header `Authorization: Bearer <YOUR_TOKEN>`.
 
 ## Generating a Personal Access Token (PAT)
 

@@ -17,35 +17,41 @@ import type { TokenPermission } from "@/lib/api";
 
 interface PermissionInfo {
   label: string;
+  /** Empty if the label says it all. */
   hint: string;
   /** The reading permission of the area. A changing permission is refused without it. */
   needs?: TokenPermission;
 }
 
 export const TOKEN_PERMISSIONS: Record<TokenPermission, PermissionInfo> = {
-  "trades:read": { label: "Read trades", hint: "Search and open trades with their legs, notes and images." },
+  "trades:read": { label: "Read trades", hint: "Search and open trades with legs, notes and images." },
   "trades:document": {
     label: "Document trades",
     hint: "Write journals and notes, set tags, annotations and playbooks.",
     needs: "trades:read",
   },
   "trades:edit": { label: "Change trades", hint: "Close trades and correct their legs.", needs: "trades:read" },
-  "checkins:read": { label: "Read check-ins", hint: "Search and open check-ins." },
-  "checkins:write": { label: "Change check-ins", hint: "Set tags and annotations of check-ins.", needs: "checkins:read" },
-  "playbooks:read": { label: "Read playbooks", hint: "List and open playbooks." },
-  "playbooks:write": { label: "Change playbooks", hint: "Create and edit playbooks.", needs: "playbooks:read" },
+  "checkins:read": { label: "Read check-ins", hint: "" },
+  "checkins:write": { label: "Change check-ins", hint: "Set their tags and annotations.", needs: "checkins:read" },
+  "playbooks:read": { label: "Read playbooks", hint: "" },
+  "playbooks:write": { label: "Change playbooks", hint: "Create and edit them.", needs: "playbooks:read" },
   "tags:write": { label: "Change tags and annotations", hint: "Create, edit and delete them for all your data." },
-  "reports:read": { label: "Read reports", hint: "Key figures per month, symbol and asset class, without single trades." },
-  "import:run": { label: "Start broker import", hint: "Load new trades from the broker and see when the last import ran." },
+  "reports:read": { label: "Read reports", hint: "Key figures without single trades." },
+  "import:run": { label: "Start broker import", hint: "Load new trades from the broker." },
 };
 
-export const PERMISSION_AREAS: { name: string; permissions: TokenPermission[] }[] = [
-  { name: "Trades", permissions: ["trades:read", "trades:document", "trades:edit"] },
+interface PermissionArea {
+  name: string;
+  permissions: TokenPermission[];
+  /** Takes a whole column of the wide dialog. The others share one. */
+  isFullColumn?: boolean;
+}
+
+export const PERMISSION_AREAS: PermissionArea[] = [
+  { name: "Trades", permissions: ["trades:read", "trades:document", "trades:edit"], isFullColumn: true },
   { name: "Check-ins", permissions: ["checkins:read", "checkins:write"] },
   { name: "Playbooks", permissions: ["playbooks:read", "playbooks:write"] },
-  { name: "Tags and annotations", permissions: ["tags:write"] },
-  { name: "Reports", permissions: ["reports:read"] },
-  { name: "Broker import", permissions: ["import:run"] },
+  { name: "Other", permissions: ["tags:write", "reports:read", "import:run"], isFullColumn: true },
 ];
 
 const ORDER = PERMISSION_AREAS.flatMap((area) => area.permissions);

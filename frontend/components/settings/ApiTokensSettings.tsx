@@ -17,14 +17,15 @@
 
 import { useState } from "react";
 import type { PatGenerateResponse, PatRead } from "@/lib/api";
+import { McpClientConfig } from "@/components/settings/McpClientConfig";
 import { TokenDialog } from "@/components/settings/TokenDialog";
 import { TokenDisplayModal } from "@/components/settings/TokenDisplayModal";
 import { TokenList } from "@/components/settings/TokenList";
+import { TOKEN_PLACEHOLDER } from "@/lib/mcpClients";
 
 export function ApiTokensSettings() {
   const [dialog, setDialog] = useState<{ token?: PatRead } | null>(null);
   const [generatedToken, setGeneratedToken] = useState<PatGenerateResponse | null>(null);
-  const [showMcpExamples, setShowMcpExamples] = useState(false);
 
   return (
     <>
@@ -45,45 +46,40 @@ export function ApiTokensSettings() {
           </button>
         </div>
 
-        <div className="rounded-md border border-border bg-card">
-          <button
-            type="button"
-            onClick={() => setShowMcpExamples((prev) => !prev)}
-            className="flex w-full items-center justify-between px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-[color-mix(in_srgb,var(--muted)_40%,transparent)]"
-            aria-expanded={showMcpExamples}
+        <Disclosure title="What can I do with MCP?">
+          <ul className="list-disc space-y-1 pl-4">
+            <li>
+              Performance discovery: &quot;Show me all losing trades from last week where my Mood annotation was below 5.&quot;
+            </li>
+            <li>
+              Automated enrichment: &quot;Tag my trades from May 6th 2026 afternoon with Macro Volatility and add a note.&quot;
+            </li>
+            <li>
+              Strategy creation: &quot;Create a Breakout Momentum playbook from these rules: ...&quot;
+            </li>
+            <li>
+              Pattern analysis: &quot;What is my win rate on LONG EQUITY trades in the first hour of the day?&quot;
+            </li>
+          </ul>
+          <p>
+            Agents connect at <code className="font-mono text-foreground">/mcp</code>. What they may do and which
+            accounts they see is set for each token, and you can change it anytime with &quot;Edit&quot;.
+          </p>
+          <a
+            href="/help#mcp-integration"
+            className="text-primary hover:underline"
           >
-            <span>What can I do with MCP?</span>
-            <span className="text-xs text-muted-foreground">{showMcpExamples ? "Hide" : "Show"}</span>
-          </button>
-          {showMcpExamples && (
-            <div className="space-y-2 border-t border-border px-3 py-3 text-xs text-muted-foreground">
-              <ul className="list-disc space-y-1 pl-4">
-                <li>
-                  Performance discovery: &quot;Show me all losing trades from last week where my Mood annotation was below 5.&quot;
-                </li>
-                <li>
-                  Automated enrichment: &quot;Tag my trades from May 6th 2026 afternoon with Macro Volatility and add a note.&quot;
-                </li>
-                <li>
-                  Strategy creation: &quot;Create a Breakout Momentum playbook from these rules: ...&quot;
-                </li>
-                <li>
-                  Pattern analysis: &quot;What is my win rate on LONG EQUITY trades in the first hour of the day?&quot;
-                </li>
-              </ul>
-              <p>
-                Agents connect at <code className="font-mono text-foreground">/mcp</code>. What they may do and which
-                accounts they see is set for each token, and you can change it anytime with &quot;Edit&quot;.
-              </p>
-              <a
-                href="/help#mcp-integration"
-                className="text-primary hover:underline"
-              >
-                Learn more
-              </a>
-            </div>
-          )}
-        </div>
+            Learn more
+          </a>
+        </Disclosure>
+
+        <Disclosure title="How do I connect a client?">
+          <p>
+            Replace <code className="font-mono text-foreground">{TOKEN_PLACEHOLDER}</code> with the value of your token.
+            It is shown only once, when you generate the token.
+          </p>
+          <McpClientConfig />
+        </Disclosure>
 
         <TokenList onEdit={(token) => setDialog({ token })} />
       </div>
@@ -106,5 +102,30 @@ export function ApiTokensSettings() {
         />
       )}
     </>
+  );
+}
+
+interface DisclosureProps {
+  title: string;
+  children: React.ReactNode;
+}
+
+function Disclosure({ title, children }: DisclosureProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  return (
+    <div className="rounded-md border border-border bg-card">
+      <button
+        type="button"
+        onClick={() => setIsOpen((prev) => !prev)}
+        className="flex w-full items-center justify-between px-3 py-2 text-left text-sm font-medium text-foreground hover:bg-[color-mix(in_srgb,var(--muted)_40%,transparent)]"
+        aria-expanded={isOpen}
+      >
+        <span>{title}</span>
+        <span className="text-xs text-muted-foreground">{isOpen ? "Hide" : "Show"}</span>
+      </button>
+      {isOpen && (
+        <div className="space-y-2 border-t border-border px-3 py-3 text-xs text-muted-foreground">{children}</div>
+      )}
+    </div>
   );
 }

@@ -13,9 +13,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-"use client";
-
-import { useState } from "react";
+import { McpClientConfig } from "@/components/settings/McpClientConfig";
+import { CopyButton } from "@/components/ui/CopyButton";
 
 interface TokenDisplayModalProps {
   token: string;
@@ -24,44 +23,35 @@ interface TokenDisplayModalProps {
 }
 
 export function TokenDisplayModal({ token, name, onClose }: TokenDisplayModalProps) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    await navigator.clipboard.writeText(token);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
-  };
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-2xl panel-float p-6">
-        <div className="space-y-2">
-          <h3 className="text-lg font-semibold text-foreground">Token Created</h3>
-          <p className="text-sm text-muted-foreground">
-            Save this token now. You will not be able to see it again.
-          </p>
-          <p className="text-xs text-warning">
-            Token name: <span className="font-medium text-foreground">{name}</span>
-          </p>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Token Created"
+        className="panel-float flex max-h-full w-full max-w-4xl flex-col"
+      >
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4 sm:p-6">
+          <div>
+            <h3 className="text-lg font-semibold text-foreground">Token Created</h3>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Save this token now. You will not be able to see it again.
+            </p>
+            <div className="panel-sub mt-3 p-3">
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <span className="min-w-0 break-words text-xs text-muted-foreground">{name}</span>
+                <CopyButton text={token} label="Copy token" />
+              </div>
+              <code className="block break-all font-mono text-xs text-foreground">{token}</code>
+            </div>
+          </div>
+          <div>
+            <h4 className="mb-2 text-sm font-medium text-foreground">Connect your client</h4>
+            <McpClientConfig token={token} />
+          </div>
         </div>
-
-        <div className="mt-4 rounded-md border border-border bg-card p-3">
-          <code className="block break-all text-xs text-foreground">{token}</code>
-        </div>
-
-        <div className="mt-5 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="rounded-md border border-border bg-card px-3 py-2 text-sm font-medium text-foreground hover:bg-muted"
-          >
-            {copied ? "Copied" : "Copy"}
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-          >
+        <div className="flex justify-end border-t border-border px-4 py-3 sm:px-6">
+          <button type="button" onClick={onClose} className="btn-primary px-3 py-2">
             Close
           </button>
         </div>

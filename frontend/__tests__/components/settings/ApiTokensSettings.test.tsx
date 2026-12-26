@@ -529,8 +529,9 @@ describe("ApiTokensSettings", () => {
       expect(
         screen.getByText("Save this token now. You will not be able to see it again.")
       ).toBeInTheDocument();
-      expect(screen.getByText("Copy")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Copy token" })).toBeInTheDocument();
       expect(screen.getByText("Close")).toBeInTheDocument();
+      expect(screen.getByText(/"AUTH_HEADER": "Bearer pat_abc123"/)).toBeInTheDocument();
     });
 
     it("closes TokenDisplayModal when Close is clicked", async () => {
@@ -562,6 +563,32 @@ describe("ApiTokensSettings", () => {
       await waitFor(() => {
         expect(screen.queryByText("pat_abc123")).not.toBeInTheDocument();
       });
+    });
+  });
+
+  describe("connecting a client", () => {
+    const writeText = jest.fn().mockResolvedValue(undefined);
+
+    beforeEach(() => {
+      Object.assign(navigator, { clipboard: { writeText } });
+      renderComponent();
+      fireEvent.click(screen.getByText("How do I connect a client?"));
+    });
+
+    it("shows and copies a configuration with a placeholder for the token", async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy claude_desktop_config.json" }));
+      expect(await screen.findByText("Copied")).toBeInTheDocument();
+      expect(JSON.parse(writeText.mock.calls[0][0]).mcpServers.tradesensei.env).toEqual({
+        AUTH_HEADER: "Bearer <YOUR_TOKEN>",
+      });
+    });
+
+    it("offers the values for other clients", () => {
+      fireEvent.click(screen.getByRole("button", { name: "Claude connector" }));
+      expect(screen.getByRole("button", { name: "Claude connector" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByText("Bearer <YOUR_TOKEN>")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+      expect(screen.getByText(/^claude mcp add --transport http tradesensei/)).toBeInTheDocument();
     });
   });
 

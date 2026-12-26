@@ -117,61 +117,67 @@ export function TokenDialog({ token, onClose, onCreated }: TokenDialogProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${uid}-title`}
-        className="panel-float flex max-h-full w-full max-w-xl flex-col"
+        className="panel-float flex max-h-full w-full max-w-4xl flex-col"
       >
-        <div className="px-4 pt-4 sm:px-6 sm:pt-6">
-          <h3 id={`${uid}-title`} className="text-lg font-semibold text-foreground">
-            {token ? "Edit Token" : "Generate New Token"}
-          </h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {token
-              ? "Changes apply from the next request. The token value and its expiration stay the same."
-              : "Create a personal access token for MCP clients."}
-          </p>
-        </div>
-
-        <form onSubmit={handleSubmit} className="mt-4 flex min-h-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 pb-4 sm:px-6">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className={token && "sm:col-span-2"}>
-                <label className="mb-1 block text-sm font-medium text-foreground" htmlFor={`${uid}-name`}>
-                  Name
-                </label>
-                <input
-                  id={`${uid}-name`}
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Claude Desktop"
-                  className={FIELD_CLASS}
-                />
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:px-6 sm:pt-5">
+            <div className="grid gap-4 md:grid-cols-2 md:gap-8">
+              <div>
+                <h3 id={`${uid}-title`} className="text-lg font-semibold text-foreground">
+                  {token ? "Edit Token" : "Generate New Token"}
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {token
+                    ? "Changes apply from the next request. The token value and its expiration stay the same."
+                    : "Create a personal access token for MCP clients."}
+                </p>
               </div>
-              {!token && (
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-foreground" htmlFor={`${uid}-expiration`}>
-                    Expiration
+              <div className="flex flex-col gap-4 sm:flex-row">
+                <div className="min-w-0 flex-1">
+                  <label className="mb-1 block text-sm font-medium text-foreground" htmlFor={`${uid}-name`}>
+                    Name
                   </label>
-                  <select
-                    id={`${uid}-expiration`}
-                    value={expiration}
-                    onChange={(e) => setExpiration(e.target.value as ExpirationOption)}
+                  <input
+                    id={`${uid}-name`}
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Claude Desktop"
                     className={FIELD_CLASS}
-                  >
-                    <option value="30">30 days</option>
-                    <option value="90">90 days</option>
-                    <option value="365">1 year</option>
-                    <option value="none">No expiration</option>
-                  </select>
+                  />
                 </div>
-              )}
+                {!token && (
+                  <div className="sm:w-40">
+                    <label className="mb-1 block text-sm font-medium text-foreground" htmlFor={`${uid}-expiration`}>
+                      Expiration
+                    </label>
+                    <select
+                      id={`${uid}-expiration`}
+                      value={expiration}
+                      onChange={(e) => setExpiration(e.target.value as ExpirationOption)}
+                      className={FIELD_CLASS}
+                    >
+                      <option value="30">30 days</option>
+                      <option value="90">90 days</option>
+                      <option value="365">1 year</option>
+                      <option value="none">No expiration</option>
+                    </select>
+                  </div>
+                )}
+              </div>
             </div>
 
             <fieldset>
               <legend className="mb-2 text-sm font-medium text-foreground">Permissions</legend>
               <PresetButtons permissions={permissions} onSelect={setPermissions} />
-              <div className="mt-3 grid gap-x-6 gap-y-4 sm:grid-cols-2">
+              <div className="mt-3 grid gap-x-6 gap-y-4 sm:grid-cols-2 md:grid-flow-col md:grid-cols-3 md:grid-rows-2">
                 {PERMISSION_AREAS.map((area) => (
-                  <div key={area.name} role="group" aria-label={area.name} className="space-y-2">
+                  <div
+                    key={area.name}
+                    role="group"
+                    aria-label={area.name}
+                    className={`space-y-2 ${area.isFullColumn ? "md:row-span-2" : ""}`}
+                  >
                     <p className="text-xs font-semibold text-muted-foreground">{area.name}</p>
                     {area.permissions.map((permission) => (
                       <CheckboxRow
@@ -210,7 +216,7 @@ export function TokenDialog({ token, onClose, onCreated }: TokenDialogProps) {
                   ) : !accounts ? (
                     <p className="text-sm text-muted-foreground">Loading accounts...</p>
                   ) : (
-                    <div className="space-y-2 rounded-md border border-border p-3">
+                    <div className="grid gap-x-6 gap-y-2 rounded-md border border-border p-3 sm:grid-cols-2 md:grid-cols-4">
                       {[...accounts, ...deletedAccounts].map((account) => (
                         <CheckboxRow
                           key={account.id}
