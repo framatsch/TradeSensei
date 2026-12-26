@@ -18,7 +18,7 @@ import uuid
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import TaxonomyNotFoundError, TaxonomyValidationError
+from app.core.exceptions import TaxonomyInUseError, TaxonomyNotFoundError, TaxonomyValidationError
 from app.repositories.taxonomy_repository import TaxonomyRepository
 from app.schemas.taxonomy import TaxonomyCreate, TaxonomyResponse, TaxonomyUpdate
 from app.services.cache_service import CacheService
@@ -83,7 +83,7 @@ class TaxonomyService:
             losing_playbook = scope_contains(current_scope, "playbook") and not scope_contains(new_scope, "playbook")
 
             if (losing_trades and trade_count > 0) or (losing_checkins and checkin_count > 0) or (losing_playbook and playbook_count > 0):
-                raise TaxonomyValidationError(
+                raise TaxonomyInUseError(
                     f"Cannot remove a scope that is currently in use "
                     f"(trade_count={trade_count}, checkin_count={checkin_count}, playbook_count={playbook_count})"
                 )

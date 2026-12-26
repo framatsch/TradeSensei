@@ -101,7 +101,7 @@ async def test_pat_auth_valid_token_updates_last_used(client: AsyncClient) -> No
     assert mcp.status_code == 200, mcp.text
     assert mcp.json()["result"]["pong"] is True
 
-    # last_used_at is written by an independent session in get_current_user_from_pat
+    # last_used_at is written by an independent session in get_valid_pat
     # so that the UPDATE is committed immediately without holding a row-lock for
     # the lifetime of the SSE stream.  In the test environment the PAT row is
     # created inside an uncommitted savepoint-based transaction, so the
@@ -128,6 +128,7 @@ async def test_pat_auth_rejects_expired_token(
             user_id=user_id,
             name="Expired token",
             token_hash=hash_pat(plain_token),
+            scopes=["trades:read"],
             expires_at=datetime.now(UTC) - timedelta(minutes=1),
             is_revoked=False,
         )
@@ -158,6 +159,7 @@ async def test_pat_auth_rejects_revoked_token(
             user_id=user_id,
             name="Revoked token",
             token_hash=hash_pat(plain_token),
+            scopes=["trades:read"],
             expires_at=datetime.now(UTC) + timedelta(days=30),
             is_revoked=True,
         )

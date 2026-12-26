@@ -589,7 +589,7 @@ export const HELP_SECTIONS: HelpSection[] = [
         summary:
           "Model Context Protocol (MCP) lets you connect AI agents like Claude or Gemini directly to your Trade Sensei data.",
         detail:
-          "MCP is a standard bridge between AI clients and application tools. In Trade Sensei, MCP lets your AI agent discover your metadata schema, search trades with advanced filters, bulk-enrich trade metadata, and create strategy playbooks through authenticated tool calls.",
+          "MCP is a standard bridge between AI clients and application tools. In Trade Sensei, MCP lets your AI agent discover your metadata schema, search trades with advanced filters, bulk-enrich trade metadata, create strategy playbooks, read performance reports, and start a broker import. What each agent may do is up to you: every token has its own permissions.",
       },
       {
         id: "mcp-pat",
@@ -600,12 +600,20 @@ export const HELP_SECTIONS: HelpSection[] = [
           "Generate a PAT from Settings -> API & Tokens before connecting any MCP client. The raw token value is shown only once at creation time, so copy it to a secure vault immediately. If it is lost, revoke it and generate a new token.",
       },
       {
+        id: "mcp-permissions",
+        label: "Token Permissions and Accounts",
+        summary:
+          "Each token has its own permissions and sees all or only some of your accounts.",
+        detail:
+          "Pick a preset when you generate a token: \"Read only\", \"Reports only\", \"Document trades\", or \"Document and change trades\". You can also tick single permissions, for example \"Start broker import\", which is part of no preset. With \"Edit\" you can change permissions and accounts of a token anytime, and the agent keeps the same token.\n\nIf you select single accounts, the agent sees only their trades, reports, and imports. Check-ins, playbooks, and tags belong to no account and are not limited.\n\nWith \"Reports only\" the agent gets key figures per month, symbol, and asset class, but no single trades, journals, or notes.",
+      },
+      {
         id: "mcp-trade-editing",
         label: "Changing Trades via MCP",
         summary:
           "An agent can close trades and correct their legs, if you allow it.",
         detail:
-          "With a token that has \"Allow changing trades\" ticked, your MCP connection offers three more tools: show the legs of a trade, close a trade, and correct a leg. With any other token the agent can only document trades. Many MCP clients let you decide per tool, so you can approve each change and let the agent document freely.\n\nTypical case: you bought back the short leg of a spread and leave the worthless long leg open at the broker. The agent takes the imported buyback into the spread and books out the long leg at 0, so the trade is closed with its complete P&L. No order is placed.\n\nEvery change is shown as a preview first and is only stored after a confirmation. Later imports do not overwrite it, except a \"fresh start\" import, which rebuilds the whole account.",
+          "With the permission \"Change trades\" an agent can close a trade and correct a leg. You can add it to an existing token with \"Edit\" under Settings -> API & Tokens. Many MCP clients let you decide per tool, so you can approve each change and let the agent document trades without asking.\n\nTypical case: you bought back the short leg of a spread and leave the worthless long leg open at the broker. The agent takes the imported buyback into the spread and books out the long leg at 0, so the trade is closed with its complete P&L. No order is placed.\n\nEvery change is shown as a preview first and is only stored after a confirmation. Later imports do not overwrite it, except a \"fresh start\" import, which rebuilds the whole account.",
       },
       {
         id: "mcp-ai-prompts",

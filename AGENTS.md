@@ -103,6 +103,7 @@ Detailed rules (anti-patterns, standards, DB conventions) live in the relevant a
 - **UI & Design** — every visual change follows **`docs/DESIGN.md`**. See "UI & Design System" below.
 - **OpenSpec** — before implementing any OpenSpec task, run `/openspec-apply-change` first.
 - **Broker ingestion** — every path must terminate in `ImportService.import_trades()`. See below.
+- **MCP tools** — every tool in the registry names its permission (`app/core/token_permissions.py`). The account limit of a token is a session filter (`app/core/account_limit.py`), never a condition per tool. Lift it only after checking every given id with it.
 
 ### UI & Design System — `docs/DESIGN.md` (MANDATORY for all UI work)
 

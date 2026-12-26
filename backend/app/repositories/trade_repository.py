@@ -752,6 +752,11 @@ class TradeRepository:
         )
         return trade
 
+    async def list_owned_ids(self, trade_ids: Sequence[uuid.UUID], user_id: uuid.UUID) -> set[uuid.UUID]:
+        """Return those of the given ids that are trades of the user."""
+        stmt = select(Trade.id).where(Trade.id.in_(trade_ids), Trade.user_id == user_id)
+        return set((await self._session.execute(stmt)).scalars().all())
+
     async def get_account_id(self, trade_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID | None:
         """Return the account of an owned trade without loading the trade into the session."""
         stmt = select(Trade.account_id).where(Trade.id == trade_id, Trade.user_id == user_id)

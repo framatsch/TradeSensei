@@ -16,7 +16,9 @@
 "use client";
 
 import { useApiTokens, useRevokeApiToken } from "@/hooks/useApiTokens";
+import { useAllAccounts, type AccountOption } from "@/hooks/useAccounts";
 import type { PatRead } from "@/lib/api";
+import { CUSTOM_PRESET, presetName, sortPermissions, TOKEN_PERMISSIONS } from "@/lib/tokenPermissions";
 import { Spinner } from "@/components/ui/Spinner";
 
 function formatDate(value: string | null): string {
@@ -32,8 +34,29 @@ function getStatus(token: PatRead): "Active" | "Expired" | "Revoked" {
   return "Active";
 }
 
-export function TokenList() {
+function describePermissions(token: PatRead): string {
+  const preset = presetName(token.scopes);
+  if (preset !== CUSTOM_PRESET) return preset;
+  return sortPermissions(token.scopes)
+    .map((permission) => TOKEN_PERMISSIONS[permission].label)
+    .join(", ");
+}
+
+function describeAccounts(token: PatRead, accounts: AccountOption[] | undefined): string {
+  if (!token.account_ids) return "All accounts";
+  if (!accounts) return "Selected accounts";
+  return token.account_ids
+    .map((id) => accounts.find((account) => account.id === id)?.name ?? "Deleted account")
+    .join(", ");
+}
+
+interface TokenListProps {
+  onEdit: (token: PatRead) => void;
+}
+
+export function TokenList({ onEdit }: TokenListProps) {
   const { data: tokens, isLoading, isError, error } = useApiTokens();
+  const { accounts } = useAllAccounts();
   const revokeMutation = useRevokeApiToken();
 
   const handleRevoke = async (token: PatRead) => {
@@ -69,6 +92,7 @@ export function TokenList() {
         <thead className="bg-card">
           <tr>
             <th className="px-3 py-2 text-left font-medium text-foreground">Name</th>
+            <th className="px-3 py-2 text-left font-medium text-foreground">Access</th>
             <th className="px-3 py-2 text-left font-medium text-foreground">Created</th>
             <th className="px-3 py-2 text-left font-medium text-foreground">Expires</th>
             <th className="px-3 py-2 text-left font-medium text-foreground">Last Used</th>
@@ -81,13 +105,10 @@ export function TokenList() {
             const status = getStatus(token);
             return (
               <tr key={token.id} className="wl-row">
-                <td className="px-3 py-2 text-foreground">
-                  {token.name}
-                  {token.can_edit_trades && (
-                    <span className="badge-neutral ml-2 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium">
-                      Can change trades
-                    </span>
-                  )}
+                <td className="px-3 py-2 text-foreground">{token.name}</td>
+                <td className="min-w-52 max-w-80 px-3 py-2">
+                  <p className="text-foreground">{describePermissions(token)}</p>
+                  <p className="text-xs text-muted-foreground">{describeAccounts(token, accounts)}</p>
                 </td>
                 <td className="px-3 py-2 text-muted-foreground font-mono">{formatDate(token.created_at)}</td>
                 <td className="px-3 py-2 text-muted-foreground font-mono">{formatDate(token.expires_at)}</td>
@@ -107,13 +128,22 @@ export function TokenList() {
                 </td>
                 <td className="px-3 py-2">
                   {status === "Active" ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleRevoke(token)}
-                      className="text-xs font-medium text-danger hover:underline"
-                    >
-                      Revoke
-                    </button>
+                    <div className="flex gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onEdit(token)}
+                        className="text-xs font-medium text-foreground hover:underline"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevoke(token)}
+                        className="text-xs font-medium text-danger hover:underline"
+                      >
+                        Revoke
+                      </button>
+                    </div>
                   ) : (
                     <span className="text-xs text-muted-foreground">-</span>
                   )}

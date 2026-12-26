@@ -203,6 +203,17 @@ def _summarize_runs(
     return {aid: (successes.get(aid), errors.get(aid)) for aid in account_ids}
 
 
+def has_broker_access(account: Account) -> bool:
+    """Return whether access data for the broker is stored. It may still be incomplete or expired."""
+    if account.type == AccountType.SNAPTRADE:
+        return (
+            _snaptrade_link(account) is not None
+            and read_property(account, SNAPTRADE_CLIENT_ID_KEY) is not None
+            and read_property(account, SNAPTRADE_CONSUMER_KEY_KEY) is not None
+        )
+    return bool(account.properties) and account.type != AccountType.GENERIC
+
+
 def _build_account_read(
     account: Any,
     has_props: bool,
@@ -229,11 +240,8 @@ def _build_account_read(
         item.settings = AccountSettings()
     item.has_api_keys = has_props and item.type != AccountType.GENERIC
     if item.type == AccountType.SNAPTRADE:
-        link = _snaptrade_link(account)
-        item.snaptrade_link = link
-        item.has_api_keys = (
-            link is not None and read_property(account, SNAPTRADE_CLIENT_ID_KEY) is not None and read_property(account, SNAPTRADE_CONSUMER_KEY_KEY) is not None
-        )
+        item.snaptrade_link = _snaptrade_link(account)
+        item.has_api_keys = has_broker_access(account)
     portfolio = getattr(account, "portfolio", None)
     if portfolio is not None:
         item.portfolio_name = getattr(portfolio, "name", None)

@@ -41,7 +41,9 @@ async def test_pat_repository_mark_used(db_session: AsyncSession):
         user_id=user_id,
         name="Test PAT",
         token_hash="testhash",
-        expires_at=None
+        expires_at=None,
+        scopes=["trades:read"],
+        account_ids=None,
     )
     
     used_time = datetime.now(UTC)

@@ -19,8 +19,9 @@
 
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { client } from "@/lib/api/client.gen";
+import { usePortfolios } from "@/hooks/usePortfolios";
 import { usePortfolioStore } from "@/stores/portfolioStore";
 import { clearAccountTradesApiV1PortfoliosPortfolioIdAccountsAccountIdTradesDelete } from "@/lib/api/sdk.gen";
 import type { ClearTradesResult } from "@/lib/api/types.gen";
@@ -32,8 +33,8 @@ import type {
   ResponseEnvelope,
 } from "@/lib/types";
 
-export function useAccounts(portfolioId?: string) {
-  return useQuery<Account[], Error>({
+function accountsQuery(portfolioId?: string) {
+  return {
     queryKey: ["accounts", portfolioId],
     queryFn: async () => {
       const url = portfolioId
@@ -47,7 +48,32 @@ export function useAccounts(portfolioId?: string) {
     },
     staleTime: 5 * 60 * 1000,
     enabled: !!portfolioId,
-  });
+  };
+}
+
+export function useAccounts(portfolioId?: string) {
+  return useQuery<Account[], Error>(accountsQuery(portfolioId));
+}
+
+export interface AccountOption {
+  id: string;
+  name: string;
+  portfolioName: string;
+}
+
+/** The accounts of all portfolios, active or not. `accounts` is undefined until all of them are loaded. */
+export function useAllAccounts(): { accounts: AccountOption[] | undefined; isError: boolean } {
+  const { portfolios, isLoading, isError } = usePortfolios();
+  const results = useQueries({ queries: portfolios.map((portfolio) => accountsQuery(portfolio.id)) });
+  const isLoaded = !isLoading && !isError && results.every((result) => result.data !== undefined);
+  return {
+    accounts: isLoaded
+      ? portfolios.flatMap((portfolio, index) =>
+          (results[index].data ?? []).map(({ id, name }) => ({ id, name, portfolioName: portfolio.name }))
+        )
+      : undefined,
+    isError: isError || results.some((result) => result.isError),
+  };
 }
 
 export function useCreateAccount() {

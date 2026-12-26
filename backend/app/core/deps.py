@@ -183,19 +183,6 @@ async def _authenticate_pat(
     return pat
 
 
-async def get_current_user_from_pat(
-    request: Request,
-    credentials: Annotated[
-        HTTPAuthorizationCredentials | None,
-        Depends(pat_bearer_scheme),
-    ],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> User:
-    """Authenticate a user from a personal access token in Bearer auth."""
-    pat = await _authenticate_pat(request, credentials, session)
-    return pat.owner
-
-
 async def get_valid_pat(
     request: Request,
     credentials: Annotated[

@@ -19,6 +19,7 @@ logic lives here.
 """
 
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import bindparam, exists, func, select, text
@@ -96,6 +97,23 @@ class AccountRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def list_owned_ids(self, account_ids: Collection[uuid.UUID], user_id: uuid.UUID) -> set[uuid.UUID]:
+        """Return those of the given ids that are accounts of the user."""
+        if not account_ids:
+            return set()
+        stmt = select(Account.id).where(Account.id.in_(account_ids), Account.user_id == user_id)
+        return set((await self._session.execute(stmt)).scalars().all())
+
+    async def list_ids_of_portfolio(self, portfolio_id: uuid.UUID, user_id: uuid.UUID) -> list[uuid.UUID]:
+        """Return the ids of all accounts of a portfolio, active or not, in a fixed order."""
+        stmt = select(Account.id).where(Account.portfolio_id == portfolio_id, Account.user_id == user_id).order_by(Account.id)
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def get_owned(self, account_id: uuid.UUID, user_id: uuid.UUID) -> Account | None:
+        """Retrieve an owned account with its properties, whether or not it has a portfolio."""
+        stmt = select(Account).where(Account.id == account_id, Account.user_id == user_id).options(selectinload(Account.properties))
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def get_by_id_with_properties(
         self,
         account_id: uuid.UUID,
@@ -125,6 +143,12 @@ class AccountRepository:
             return None
         refreshed = await self._session.execute(stmt.options(selectinload(Account.properties)).execution_options(populate_existing=True))
         return refreshed.scalar_one_or_none()
+
+    async def try_lock_by_id(self, account_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        """Lock an owned account until transaction end, or return ``False`` at once if another transaction holds it."""
+        stmt = select(Account.id).where(Account.id == account_id, Account.user_id == user_id)
+        result = await self._session.execute(stmt.with_for_update(key_share=True, skip_locked=True))
+        return result.scalar_one_or_none() is not None
 
     async def list_by_user(
         self,

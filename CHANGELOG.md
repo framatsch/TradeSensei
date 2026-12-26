@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [backend] MCP tokens have permissions and can be limited to single accounts (`add-mcp-token-permissions`). A token lists and runs only the tools it may use, and everything outside its accounts is "not found". New tokens are read only unless stated otherwise. `PATCH /settings/tokens/{id}` changes name, permissions, and accounts of an active token without a new token value.
+- [backend] MCP tool `import_from_broker` starts the import of one account and never runs beside another one. `list_accounts` shows whether an account can be imported and how the last import ended, only for tokens that may import.
+- [backend] MCP tool `get_performance_report` returns key figures and P&L per month, symbol, and asset class, after commission and without single trades.
+- [frontend] One dialog to generate and edit tokens, with presets, single permissions, and accounts. The token list shows both.
+
+### Changed
+- [backend] Existing tokens keep their tools and see all accounts. `get_trade_legs` only reads and is now available to them as well. "Allow changing trades" became the permission "Change trades" and can be changed later.
+- [backend] The MCP tool `update_taxonomy` no longer says how many trades or check-ins use a tag when it refuses to remove a scope.
+- [backend] A token that is created or edited by this version is refused by 1.28.1 and older, because these do not know the limits. While the update is rolled out, creating a token can fail for a short time. After a return to 1.28.1, tokens can be created again only after `alembic downgrade b7c4e19d2f60`, which revokes the tokens created or edited in the meantime.
+
+### Removed
+- [backend] `can_edit_trades` in the token API, replaced by `scopes`.
+
+### Security
+- [backend] A legacy MCP stream (`/mcp/sse`) belongs to the token that opened it. Before, another token of the same user could post to it or take it over by its session id.
+
 ## [1.28.1] - 2026-12-24
 
 ### Changed

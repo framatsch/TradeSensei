@@ -22,13 +22,13 @@ Adapters only fetch broker payloads; every sync terminates in
 import asyncio
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.constants import SCHEDULED_SYNC_TIMEOUT_SECONDS
-from app.core.exceptions import AccountNotFoundError, ConfigurationError, UpstreamServiceUnavailableError
+from app.core.exceptions import AccountNotFoundError, ConfigurationError, ImportAlreadyRunningError, UpstreamServiceUnavailableError
 from app.models.account import Account, AccountType
 from app.repositories.account_repository import AccountRepository
 from app.repositories.broker_import_run_repository import BrokerImportRunRepository
@@ -128,6 +128,7 @@ class BrokerService:
         days: int = 30,
         from_date: str | None = None,
         overwrite_manually_edited: bool = False,
+        refuse_if_running: bool = False,
     ) -> BrokerSyncResult:
         """Fetch the account's broker payload and import it.
 
@@ -140,6 +141,9 @@ class BrokerService:
                 honoured by brokers that support it (IBKR Flex).
             overwrite_manually_edited: When ``True``, trades that have been
                 manually edited are overwritten instead of skipped.
+            refuse_if_running: When ``True``, refuse at once if another import
+                of the account is running, instead of importing after it. Only
+                for recorded runs, because the run is what the next call sees.
 
         Returns:
             A :class:`~app.schemas.broker.BrokerSyncResult` summarising the
@@ -153,7 +157,11 @@ class BrokerService:
                 missing / corrupted.
             :class:`~app.core.exceptions.UpstreamServiceUnavailableError`: If
                 the broker is temporarily unavailable.
+            :class:`~app.core.exceptions.ImportAlreadyRunningError`: If
+                ``refuse_if_running`` is set and the account is busy.
         """
+        if refuse_if_running and not self._record_manual_runs:
+            raise ValueError("refuse_if_running needs recorded runs")
         account = await self._account_repo.get_by_id_with_properties(account_id, user_id)
         if account is None:
             raise AccountNotFoundError(f"Account {account_id} not found.")
@@ -172,6 +180,9 @@ class BrokerService:
                 overwrite_manually_edited=overwrite_manually_edited,
             )
             return sync_result
+
+        if refuse_if_running:
+            await self._refuse_if_running(account_id, user_id)
 
         secrets = collect_account_secrets(account)
         run = await self._run_repo.create_manual_run(account_id, user_id, started_at=datetime.now(UTC))
@@ -215,6 +226,19 @@ class BrokerService:
             executions_created,
         )
         return sync_result
+
+    async def _refuse_if_running(self, account_id: uuid.UUID, user_id: uuid.UUID) -> None:
+        """Lock the account until the new run is committed, or raise if another import holds it or is recorded as running.
+
+        This must not wait for the lock: an import holds it while it stores
+        trades, and a waiting call would then import a second time. A run older
+        than the time limit has crashed and does not count.
+        """
+        if await self._account_repo.try_lock_by_id(account_id, user_id):
+            time_limit = timedelta(seconds=SCHEDULED_SYNC_TIMEOUT_SECONDS)
+            if not await self._run_repo.has_running_run_since(account_id, user_id, datetime.now(UTC) - time_limit):
+                return
+        raise ImportAlreadyRunningError("The account is busy with another import or change. Try again in a few minutes.")
 
     async def _set_rls_user(self, user_id: uuid.UUID) -> None:
         """Scope the current transaction to ``user_id``; a commit or rollback clears it."""

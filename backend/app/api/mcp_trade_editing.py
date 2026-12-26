@@ -11,43 +11,56 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""MCP tools that change trades.
+"""MCP tools that return the legs of a trade and change trades.
 
-``app.api.mcp`` offers them next to the documentation tools, but only to a token
-with the permission ``can_edit_trades``.
+Their results must not depend on the account limit of the token, for example
+when a leg has no account. They check every id given by the client against the
+limit first, and then work without it.
 """
 
 import uuid
-from functools import partial
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.mcp_hints import CHANGES, READ_ONLY
+from app.core.account_limit import account_limit_lifted
 from app.core.exceptions import ExecutionNotFoundError, TradeNotFoundError
+from app.core.token_permissions import TokenPermission
+from app.models.pat import PersonalAccessToken
 from app.schemas.trade_edit import CloseTradeParams, EditTradeLegParams, GetTradeLegsParams
 from app.services.trade_edit_service import TradeEditService
 
 
-async def _handle_get_trade_legs(user_id: uuid.UUID, db: AsyncSession, arguments: dict[str, Any], token_id: uuid.UUID) -> dict[str, Any]:
+async def _handle_get_trade_legs(user_id: uuid.UUID, db: AsyncSession, arguments: dict[str, Any]) -> dict[str, Any]:
     params = GetTradeLegsParams.model_validate(arguments)
+    service = TradeEditService(db)
     try:
-        return await TradeEditService(db).get_trade_legs(params.trade_id, user_id)
+        await service.check_trades([params.trade_id], user_id)
+        with account_limit_lifted(db):
+            return await service.get_trade_legs(params.trade_id, user_id)
     except TradeNotFoundError as exc:
         raise ValueError(str(exc)) from exc
 
 
-async def _handle_close_trade(user_id: uuid.UUID, db: AsyncSession, arguments: dict[str, Any], token_id: uuid.UUID) -> dict[str, Any]:
+async def _handle_close_trade(user_id: uuid.UUID, db: AsyncSession, arguments: dict[str, Any], token: PersonalAccessToken) -> dict[str, Any]:
     params = CloseTradeParams.model_validate(arguments)
+    service = TradeEditService(db)
     try:
-        return await TradeEditService(db).close_trade(params, user_id, token_id)
+        await service.check_trades([params.trade_id, *params.closing_trade_ids], user_id)
+        with account_limit_lifted(db):
+            return await service.close_trade(params, user_id, token.id)
     except TradeNotFoundError as exc:
         raise ValueError(str(exc)) from exc
 
 
-async def _handle_edit_trade_leg(user_id: uuid.UUID, db: AsyncSession, arguments: dict[str, Any], token_id: uuid.UUID) -> dict[str, Any]:
+async def _handle_edit_trade_leg(user_id: uuid.UUID, db: AsyncSession, arguments: dict[str, Any], token: PersonalAccessToken) -> dict[str, Any]:
     params = EditTradeLegParams.model_validate(arguments)
+    service = TradeEditService(db)
     try:
-        return await TradeEditService(db).edit_trade_leg(params, user_id, token_id)
+        await service.check_leg(params.leg_id, user_id)
+        with account_limit_lifted(db):
+            return await service.edit_trade_leg(params, user_id, token.id)
     except (ExecutionNotFoundError, TradeNotFoundError) as exc:
         raise ValueError(str(exc)) from exc
 
@@ -62,10 +75,6 @@ _PREVIEW_NOTE = (
     "Show the preview to the user before you repeat the call with the code."
 )
 
-# Clients use these hints to ask the user before a tool that changes trades runs.
-_READ_ONLY = {"readOnlyHint": True}
-_CHANGES_TRADES = {"readOnlyHint": False, "destructiveHint": True}
-
 TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
     "get_trade_legs": {
         "description": (
@@ -79,8 +88,8 @@ TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
             "required": ["trade_id"],
         },
         "handler": _handle_get_trade_legs,
-        "mutating": False,
-        "annotations": _READ_ONLY,
+        "permission": TokenPermission.TRADES_READ,
+        "annotations": READ_ONLY,
     },
     "close_trade": {
         "description": (
@@ -125,8 +134,9 @@ TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
             "required": ["trade_id"],
         },
         "handler": _handle_close_trade,
-        "mutating": True,
-        "annotations": _CHANGES_TRADES,
+        "permission": TokenPermission.TRADES_EDIT,
+        "annotations": CHANGES,
+        "needs_token": True,
     },
     "edit_trade_leg": {
         "description": (
@@ -153,12 +163,8 @@ TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
             "required": ["leg_id"],
         },
         "handler": _handle_edit_trade_leg,
-        "mutating": True,
-        "annotations": _CHANGES_TRADES,
+        "permission": TokenPermission.TRADES_EDIT,
+        "annotations": CHANGES,
+        "needs_token": True,
     },
 }
-
-
-def trade_editing_tools(token_id: uuid.UUID) -> dict[str, dict[str, Any]]:
-    """Return the tools with their handlers bound to the token, which the audit entry of an edit names."""
-    return {name: {**tool, "handler": partial(tool["handler"], token_id=token_id)} for name, tool in TRADE_EDITING_TOOLS.items()}

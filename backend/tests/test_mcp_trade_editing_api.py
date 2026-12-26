@@ -13,10 +13,10 @@
 
 """Transport and permission tests for the MCP tools that change trades."""
 
-import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 from unittest.mock import patch
 
@@ -25,24 +25,21 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.mcp import _ACTIVE_STREAMS
-from app.core.security import hash_pat
+from app.core.security import hash_pat, mark_pat_hash
 from app.models.pat import PersonalAccessToken
 from app.services.audit_service import AuditEventService
+from tests.mcp_helpers import EXISTING_TOKEN_PERMISSIONS, call, call_legacy, create_token, tool_names
 from tests.test_mcp_api import _create_portfolio_and_account, _create_trade
 from tests.test_pat_api import _register_and_login
 
 pytestmark = pytest.mark.integration
 
 _MCP_URL = "/mcp"
-_EDITING_TOOLS = {"get_trade_legs", "close_trade", "edit_trade_leg"}
 
 
-async def _token(client: AsyncClient, headers: dict[str, str], **permission: bool) -> str:
-    created = await client.post("/api/v1/settings/tokens", json={"name": "MCP", **permission}, headers=headers)
-    assert created.status_code == 201, created.text
-    assert created.json()["data"]["can_edit_trades"] is permission.get("can_edit_trades", False)
-    return str(created.json()["data"]["token"])
+async def _token(client: AsyncClient, headers: dict[str, str], *, can_edit: bool = False) -> str:
+    created = await create_token(client, headers, [*EXISTING_TOKEN_PERMISSIONS, *(["trades:edit"] if can_edit else [])])
+    return str(created["token"])
 
 
 async def _rpc(client: AsyncClient, url: str, token: str, method: str, params: dict[str, Any] | None = None) -> Any:
@@ -58,62 +55,26 @@ async def _open_trade(client: AsyncClient, headers: dict[str, str]) -> str:
     return await _create_trade(client, headers, portfolio_id, account_id, symbol="AAPL", opened_at=datetime(2026, 8, 1, tzinfo=UTC))
 
 
-async def test_token_list_shows_permission_and_default_is_off(client: AsyncClient) -> None:
-    headers = await _register_and_login(client)
-    await _token(client, headers)
-    await _token(client, headers, can_edit_trades=True)
-
-    listed = await client.get("/api/v1/settings/tokens", headers=headers)
-
-    assert sorted(item["can_edit_trades"] for item in listed.json()["data"]) == [False, True]
-
-
-async def test_one_connection_lists_editing_tools_only_with_the_permission(client: AsyncClient) -> None:
-    headers = await _register_and_login(client)
-    documentation = (await _rpc(client, _MCP_URL, await _token(client, headers), "tools/list")).json()["result"]["tools"]
-    everything = (await _rpc(client, _MCP_URL, await _token(client, headers, can_edit_trades=True), "tools/list")).json()["result"]["tools"]
-
-    assert not {tool["name"] for tool in documentation} & _EDITING_TOOLS
-    assert [tool for tool in everything if tool["name"] not in _EDITING_TOOLS] == documentation
-    hints = {tool["name"]: tool["annotations"] for tool in everything if tool["name"] in _EDITING_TOOLS}
-    assert hints == {
-        "get_trade_legs": {"readOnlyHint": True},
-        "close_trade": {"readOnlyHint": False, "destructiveHint": True},
-        "edit_trade_leg": {"readOnlyHint": False, "destructiveHint": True},
-    }
-
-
-@pytest.mark.parametrize("allowed", [False, True])
-async def test_permission_applies_on_every_transport(client: AsyncClient, allowed: bool) -> None:
+async def test_read_only_token_gets_legs_but_cannot_change_trades(client: AsyncClient) -> None:
     headers = await _register_and_login(client)
     trade_id = await _open_trade(client, headers)
-    token = await _token(client, headers, can_edit_trades=allowed)
-    user_id = uuid.UUID((await client.get("/api/v1/users/me", headers=headers)).json()["data"]["id"])
-    session_id = uuid.uuid4().hex
-    queue: asyncio.Queue[str] = asyncio.Queue()
-    _ACTIVE_STREAMS[session_id] = (user_id, queue)
-    try:
-        for name in _EDITING_TOOLS:
-            call = {"name": name, "arguments": {"trade_id": trade_id}}
-            direct = (await _rpc(client, _MCP_URL, token, "tools/call", call)).json()
-            assert (await _rpc(client, f"/mcp/messages?session_id={session_id}", token, "tools/call", call)).status_code == 202
-            for answer in (direct, json.loads(queue.get_nowait())):
-                refused = "not allowed to change trades" in answer.get("error", {}).get("message", "")
-                assert refused is not allowed
-    finally:
-        _ACTIVE_STREAMS.pop(session_id, None)
+    created = await create_token(client, headers, ["trades:read"])
 
-    unchanged = (await _rpc(client, _MCP_URL, token, "tools/call", {"name": "get_trade", "arguments": {"trade_id": trade_id}})).json()
-    assert json.loads(unchanged["result"]["content"][0]["text"])["closed_at"] is None
-    journal = {"name": "update_trade_journal", "arguments": {"trade_id": trade_id, "text": "Still works", "mode": "replace"}}
-    assert "result" in (await _rpc(client, _MCP_URL, token, "tools/call", journal)).json()
+    names = await tool_names(client, created["token"])
+    assert "get_trade_legs" in names and not names & {"close_trade", "edit_trade_leg"}
+    for caller in (partial(call, client, created["token"]), partial(call_legacy, client, created)):
+        legs = await caller("get_trade_legs", {"trade_id": trade_id})
+        assert [leg["quantity"] for leg in legs["legs"]] == ["10"]
+        for name, arguments in (("close_trade", {"trade_id": trade_id}), ("edit_trade_leg", {"leg_id": legs["legs"][0]["id"], "price": 1})):
+            assert "trades:edit" in (await caller(name, arguments))["message"]
+        assert await caller("get_trade_legs", {"trade_id": trade_id}) == legs
 
 
 @pytest.mark.parametrize("state", ["unknown", "missing", "revoked", "expired"])
 async def test_invalid_token_is_refused_with_401(client: AsyncClient, db_session: AsyncSession, state: str) -> None:
     headers = await _register_and_login(client)
-    token = await _token(client, headers, can_edit_trades=True)
-    row = (await db_session.execute(select(PersonalAccessToken).where(PersonalAccessToken.token_hash == hash_pat(token)))).scalar_one()
+    token = await _token(client, headers, can_edit=True)
+    row = (await db_session.execute(select(PersonalAccessToken).where(PersonalAccessToken.token_hash == mark_pat_hash(hash_pat(token))))).scalar_one()
     if state == "revoked":
         row.is_revoked = True
     if state == "expired":
@@ -127,7 +88,7 @@ async def test_invalid_token_is_refused_with_401(client: AsyncClient, db_session
 
 
 async def test_separate_endpoint_is_gone(client: AsyncClient) -> None:
-    token = await _token(client, await _register_and_login(client), can_edit_trades=True)
+    token = await _token(client, await _register_and_login(client), can_edit=True)
 
     assert (await _rpc(client, "/mcp/trade-editing", token, "tools/list")).status_code == 404
 
@@ -135,7 +96,7 @@ async def test_separate_endpoint_is_gone(client: AsyncClient) -> None:
 async def test_close_trade_over_mcp_previews_applies_and_audits_once(client: AsyncClient) -> None:
     headers = await _register_and_login(client)
     trade_id = await _open_trade(client, headers)
-    token = await _token(client, headers, can_edit_trades=True)
+    token = await _token(client, headers, can_edit=True)
 
     async def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         response = (await _rpc(client, _MCP_URL, token, "tools/call", {"name": name, "arguments": arguments})).json()
@@ -170,7 +131,7 @@ async def test_close_trade_over_mcp_previews_applies_and_audits_once(client: Asy
 async def test_edit_trade_leg_over_mcp_previews_applies_and_audits_once(client: AsyncClient) -> None:
     headers = await _register_and_login(client)
     trade_id = await _open_trade(client, headers)
-    token = await _token(client, headers, can_edit_trades=True)
+    token = await _token(client, headers, can_edit=True)
     (listed,) = (await client.get("/api/v1/settings/tokens", headers=headers)).json()["data"]
 
     async def call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -201,7 +162,7 @@ async def test_edit_trade_leg_over_mcp_previews_applies_and_audits_once(client: 
 
 async def test_trade_of_another_user_is_not_found_over_mcp(client: AsyncClient) -> None:
     trade_id = await _open_trade(client, await _register_and_login(client))
-    token = await _token(client, await _register_and_login(client), can_edit_trades=True)
+    token = await _token(client, await _register_and_login(client), can_edit=True)
 
     for name in ("get_trade_legs", "close_trade"):
         answer = (await _rpc(client, _MCP_URL, token, "tools/call", {"name": name, "arguments": {"trade_id": trade_id}})).json()

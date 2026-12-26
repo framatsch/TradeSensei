@@ -20,9 +20,11 @@ import {
   createTokenApiV1SettingsTokensPost,
   listTokensApiV1SettingsTokensGet,
   revokeTokenApiV1SettingsTokensTokenIdDelete,
+  updateTokenApiV1SettingsTokensTokenIdPatch,
   type PatGenerateRequest,
   type PatGenerateResponse,
   type PatRead,
+  type PatUpdateRequest,
 } from "@/lib/api";
 
 export const API_TOKENS_QUERY_KEY = ["settings", "api-tokens"] as const;
@@ -51,6 +53,25 @@ export function useCreateApiToken() {
       return data.data;
     },
     onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: API_TOKENS_QUERY_KEY });
+    },
+  });
+}
+
+export function useUpdateApiToken() {
+  const qc = useQueryClient();
+
+  return useMutation<PatRead, Error, { id: string; changes: PatUpdateRequest }>({
+    mutationFn: async ({ id, changes }) => {
+      const { data, error } = await updateTokenApiV1SettingsTokensTokenIdPatch({
+        path: { token_id: id },
+        body: changes,
+      });
+      if (error || !data) throw error ?? new Error("Request failed: no data returned");
+      return data.data;
+    },
+    // Also after an error: the token may have been revoked in the meantime.
+    onSettled: async () => {
       await qc.invalidateQueries({ queryKey: API_TOKENS_QUERY_KEY });
     },
   });

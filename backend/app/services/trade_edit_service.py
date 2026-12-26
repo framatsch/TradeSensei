@@ -25,6 +25,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.account_limit import account_limit_lifted
 from app.core.exceptions import ExecutionNotFoundError, TradeNotFoundError, TradeValidationError
 from app.models.logical_execution import EXECUTION_ORIGIN_MANUAL, EXECUTION_ORIGIN_SPLIT, LogicalExecution
 from app.models.trade import Direction, Trade
@@ -69,6 +70,26 @@ class TradeEditService:
         self._corporate_actions = CorporateActionService(session)
         self._cache = CacheService()
         self._audit = AuditEventService()
+
+    # ── Checks against the account limit of the token ────────────────────────
+
+    async def check_trades(self, trade_ids: Sequence[uuid.UUID], user_id: uuid.UUID) -> None:
+        """Raise ``TradeNotFoundError`` for the first trade that the session does not show."""
+        visible = await self._trade_repo.list_owned_ids(trade_ids, user_id)
+        for trade_id in trade_ids:
+            if trade_id not in visible:
+                raise TradeNotFoundError(f"Trade {trade_id} not found.")
+
+    async def check_leg(self, leg_id: uuid.UUID, user_id: uuid.UUID) -> None:
+        """Raise ``ExecutionNotFoundError`` if the session does not show the trade of the leg.
+
+        The account of the leg does not count: it may be missing, and must not
+        open the way to a trade outside the limit.
+        """
+        with account_limit_lifted(self._session):
+            trade_id = await self._exec_repo.get_trade_id(leg_id, user_id)
+        if trade_id is None or not await self._trade_repo.list_owned_ids([trade_id], user_id):
+            raise ExecutionNotFoundError(f"Leg {leg_id} not found.")
 
     # ── Tools ────────────────────────────────────────────────────────────────
 
@@ -126,7 +147,9 @@ class TradeEditService:
 
     async def edit_trade_leg(self, params: EditTradeLegParams, user_id: uuid.UUID, token_id: uuid.UUID) -> dict[str, Any]:
         """Change one leg and recompute its trade."""
-        account_id = await self._exec_repo.get_account_id(params.leg_id, user_id)
+        # The account of the trade: the leg may have none, and an import locks the account of the trade.
+        trade_id = await self._exec_repo.get_trade_id(params.leg_id, user_id)
+        account_id = await self._trade_repo.get_account_id(trade_id, user_id) if trade_id is not None else None
         await self._lock_account(account_id, user_id)
 
         async def edit() -> _EditResult:

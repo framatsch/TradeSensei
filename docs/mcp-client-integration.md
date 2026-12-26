@@ -1,5 +1,32 @@
 ## MCP Client Integration Guide
 
+## Permissions and Accounts
+
+Each token has its own permissions and sees all or only some of your accounts. You set both when you create the token under **Settings → API & Tokens**, and can change them there anytime with **Edit**. A change applies from the next request, and the token value stays the same.
+
+| Permission | Tools |
+|---|---|
+| Read trades | `search_trades_advanced`, `get_trade`, `get_trade_attachments`, `get_trade_legs` |
+| Document trades | `sync_trade_metadata`, `add_trade_note`, `update_trade_note`, `delete_trade_note`, `update_trade_journal`, `link_trade_playbook` |
+| Change trades | `close_trade`, `edit_trade_leg` |
+| Read check-ins | `list_checkins`, `get_checkin` |
+| Change check-ins | `sync_checkin_metadata` |
+| Read playbooks | `list_strategy_playbooks`, `get_strategy_playbook`, `get_playbook_attachments` |
+| Change playbooks | `create_strategy_playbook`, `update_strategy_playbook`, `sync_playbook_metadata` |
+| Change tags and annotations | create, update, and delete for taxonomies and annotation definitions |
+| Read reports | `get_performance_report` |
+| Start broker import | `import_from_broker` |
+| _(always allowed)_ | `list_accounts`, `list_portfolios`, `get_metadata_schema`, `get_taxonomy`, `get_annotation_definition` |
+
+- A token lists only the tools it may use. Any other call is refused with the name of the missing permission.
+- A permission to document or change needs the reading permission of the same area.
+- The presets are **Read only** (preselected), **Reports only**, **Document trades**, and **Document and change trades**. None of them includes **Start broker import**.
+- With **Selected accounts** the token sees only the trades, notes, legs, reports, and imports of these accounts. Everything else is "not found", also trades without an account. Check-ins, playbooks, and tags belong to no account and are not limited.
+- If a selected account is deleted, the token does not get access to others. It is shown as "Deleted account".
+- The tools are marked as reading or changing data. If your client supports approval per tool, you can let it ask before each change.
+
+Tokens that are older than the permissions keep their tools and see all accounts. They can now also read the legs of a trade.
+
 ## Available Tools
 
 ### `get_metadata_schema`
@@ -173,14 +200,49 @@ Sets or clears the linked playbook of a trade.
 | `playbook_id` | uuid | no | Playbook ID to link (must be owned by the caller). Omit when clearing. |
 | `clear` | boolean | no | Set `true` to remove the existing link instead of setting one. |
 
+### `list_accounts`
+
+Lists your active accounts with id, name, and broker.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `portfolio_id` | uuid | no | Only accounts of this portfolio. |
+| `broker` | enum | no | Only accounts of this type, for example `ibkr`, `schwab`, or `snaptrade`. |
+
+With the permission **Start broker import** each account also has:
+
+- `can_import`: whether `import_from_broker` can be used for it.
+- `last_import`: the newest import, started by you, an agent, or the schedule, with `status`, `started_at`, `finished_at`, `trades_created`, and `error_message`. `interrupted` means that the import did not finish within 10 minutes, for example because the server was restarted.
+
+### `import_from_broker`
+
+Imports new trades of one account, like the import button in the web UI. Returns `imported_count`, `skipped_count`, and `warnings`. Edited trades are never overwritten.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `account_id` | uuid | yes | Account with `can_import` in `list_accounts`. |
+| `days` | integer | no | Past days to load, 1 to 365 (default `30`). SnapTrade ignores it and loads the full history. |
+
+An import can take several minutes. If your client stops waiting, the import continues, and `last_import` shows the outcome. A second import of the same account is refused while one is running.
+
+### `get_performance_report`
+
+Returns key figures and the maximum drawdown for closed trades, and P&L, number of trades, and win rate per month, symbol, and asset class. All P&L is after commission.
+
+| Param | Type | Required | Description |
+|---|---|---|---|
+| `portfolio_id` | uuid | yes | Portfolio from `list_portfolios`. |
+| `account_id` | uuid | no | Only this account of the portfolio. |
+| `date_from` | string (date) | no | First closing day in UTC, inclusive. |
+| `date_to` | string (date) | no | Last closing day in UTC, inclusive. |
+
+- Currencies are never added up. With several of them the figures are listed per currency, and total P&L, profit factor, and drawdown are `null`.
+- Spreads have the asset class `COMBO`, trades without a known one `UNK`.
+- The report contains no journals, notes, legs, or prices. A symbol that was traded once does show the result of that trade.
+
 ## Changing Trades
 
-The tools above document trades. Three more tools change the trades themselves: `get_trade_legs`, `close_trade`, and `edit_trade_leg`. They are part of the same connection, so you do not need a second one.
-
-- They need a token created with **Allow changing trades**. With any other token they are not listed, and a call is refused. Documenting trades works either way.
-- The permission is set when the token is created and cannot be changed later. Existing tokens do not have it. Create a new token and replace the old one in your MCP client.
-- The tools are marked as reading or changing data. If your client supports approval per tool, set `close_trade` and `edit_trade_leg` to ask every time, and allow the documentation tools.
-- None of these tools places an order at the broker.
+The tools above document trades. `close_trade` and `edit_trade_leg` change the trades themselves and need the permission **Change trades**. `get_trade_legs` shows the legs and needs only **Read trades**. None of these tools places an order at the broker.
 
 ### Preview and confirmation
 
@@ -389,7 +451,7 @@ claude mcp add tradesensei \
 1. Log in to the Trade Sensei web UI.
 2. Navigate to **Settings → API & Tokens**.
 3. Click **Generate New Token**.
-4. Give the token a descriptive name (e.g., `MCP Integration`) and choose when it expires. Tick **Allow changing trades** only if the agent may also [close and correct trades](#changing-trades).
+4. Give the token a descriptive name (e.g., `MCP Integration`) and choose when it expires. Pick a preset or single permissions, and all or only some accounts. See [Permissions and Accounts](#permissions-and-accounts).
 5. Click **Generate**. The token will be displayed **once** – copy it safely.
 6. Store the token in a secure location (e.g., password manager) and treat it like a password.
 
@@ -405,6 +467,12 @@ All MCP endpoints (`/mcp/*`) will reject requests without a valid PAT with `401 
 
 ### Token Rotation
 
-- Tokens can be revoked from the **API Tokens** page.
+- Tokens can be revoked under **Settings → API & Tokens**. To change what a token may do, use **Edit** instead.
 - After revocation, generate a new token and update your client configuration.
 - Rotate tokens regularly (e.g., every 90 days) to reduce risk.
+
+### Updating and Going Back to 1.28.1
+
+- During the update from 1.28.1, creating a token can fail for a short time. Try again when the update is finished.
+- Version 1.28.1 does not know permissions and account limits. It therefore refuses every token that was created or edited by a later version with `401 Unauthorized`. Tokens that were never edited keep working.
+- After going back to 1.28.1 no new tokens can be created until the database is downgraded as well (`alembic downgrade b7c4e19d2f60`). The downgrade revokes all tokens that were created or edited by the later version, and you need new ones.

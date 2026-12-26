@@ -431,7 +431,8 @@ class ExecutionRepository:
 
         An active symbol can have thousands of executions, so the query narrows them
         by ``conid``, strike and asset class. The caller compares the full contract.
-        The broker payloads of the executions are not loaded.
+        The broker payloads of the executions are not loaded. An execution in a trade
+        of another account is left out: a token may not be allowed to know that trade.
         """
         conids = {leg.conid for leg in same_contract_as if leg.conid}
         strikes = {leg.strike for leg in same_contract_as if leg.strike is not None}
@@ -443,7 +444,14 @@ class ExecutionRepository:
                 LogicalExecution.account_id == account_id if account_id is not None else LogicalExecution.account_id.is_(None),
                 LogicalExecution.symbol == symbol,
                 LogicalExecution.deleted.is_(False),
-                or_(LogicalExecution.trade_id.is_(None), LogicalExecution.trade_id != trade_id),
+                or_(
+                    LogicalExecution.trade_id.is_(None),
+                    exists().where(
+                        Trade.id == LogicalExecution.trade_id,
+                        Trade.id != trade_id,
+                        Trade.account_id == account_id if account_id is not None else Trade.account_id.is_(None),
+                    ),
+                ),
                 or_(
                     LogicalExecution.conid.in_(conids),
                     LogicalExecution.strike.in_(strikes),
@@ -455,9 +463,9 @@ class ExecutionRepository:
         )
         return list((await self.session.execute(stmt)).scalars().all())
 
-    async def get_account_id(self, execution_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID | None:
-        """Return the account of an owned execution without loading the execution into the session."""
-        stmt = select(LogicalExecution.account_id).where(LogicalExecution.id == execution_id, LogicalExecution.user_id == user_id)
+    async def get_trade_id(self, execution_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the trade of an owned execution without loading the execution into the session."""
+        stmt = select(LogicalExecution.trade_id).where(LogicalExecution.id == execution_id, LogicalExecution.user_id == user_id)
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
     async def list_ordered_execution_ids_by_trade_ids(

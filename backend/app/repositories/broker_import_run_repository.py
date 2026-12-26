@@ -153,6 +153,30 @@ class BrokerImportRunRepository:
         )
         return bool(await self._session.scalar(stmt))
 
+    async def has_running_run_since(self, account_id: uuid.UUID, user_id: uuid.UUID, started_after: datetime) -> bool:
+        """Return whether a run of the account that started after the given time has not finished."""
+        stmt = select(
+            exists().where(
+                BrokerImportRun.account_id == account_id,
+                BrokerImportRun.user_id == user_id,
+                BrokerImportRun.status == BrokerImportRunStatus.RUNNING.value,
+                BrokerImportRun.started_at > started_after,
+            )
+        )
+        return bool(await self._session.scalar(stmt))
+
+    async def list_newest_runs(self, account_ids: Sequence[uuid.UUID], user_id: uuid.UUID) -> list[BrokerImportRun]:
+        """Return the newest run of each account, whatever its status."""
+        if not account_ids:
+            return []
+        stmt = (
+            select(BrokerImportRun)
+            .where(BrokerImportRun.account_id.in_(account_ids), BrokerImportRun.user_id == user_id)
+            .distinct(BrokerImportRun.account_id)
+            .order_by(BrokerImportRun.account_id, BrokerImportRun.started_at.desc())
+        )
+        return list((await self._session.execute(stmt)).scalars().all())
+
     async def get_last_success_started_at(
         self,
         account_id: uuid.UUID,
