@@ -17,16 +17,15 @@ The system SHALL offer the trade editing tools in the existing MCP connection, o
 - **THEN** the answer SHALL contain the documentation tools and these three tools with their hints
 
 ### Requirement: Editing needs the token permission
-The system SHALL neither list nor run the trade editing tools for a token without the trade editing permission.
+The system SHALL list and run `close_trade` and `edit_trade_leg` only for a token with `trades:edit`, and `get_trade_legs` only for a token with `trades:read`.
 
 #### Scenario: Token without the permission
-- **WHEN** such a token calls `tools/list`, or calls `close_trade` by name through `POST /mcp` or `/mcp/messages`
-- **THEN** the list SHALL NOT contain the tools, the call SHALL be refused with the reason, and no trade SHALL change
-- **THEN** the documentation tools SHALL still work with the same token
+- **WHEN** a token without `trades:edit` calls `tools/list`, or calls `close_trade` by name through `POST /mcp` or `/mcp/messages`
+- **THEN** the list SHALL NOT contain `close_trade` and `edit_trade_leg`, and the call SHALL be refused, change nothing, and name the missing permission
 
-#### Scenario: Invalid token
-- **WHEN** a revoked, expired or unknown token calls `/mcp`
-- **THEN** the answer SHALL be 401
+#### Scenario: Read-only token
+- **WHEN** a token with `trades:read` calls `get_trade_legs`
+- **THEN** the legs SHALL be returned
 
 ### Requirement: Preview and confirmation before writing
 A call without `confirm` SHALL store nothing and SHALL return the trade before and after, warnings, and a confirmation code. A call with `confirm` SHALL store the edit only if it leads to the result for which the code was issued. An edit SHALL be stored completely or not at all.
