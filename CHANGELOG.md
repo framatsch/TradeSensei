@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.29.1] - 2026-12-26
+
 ### Added
 - [frontend] A new token comes with a ready configuration for Claude Desktop, the Claude connector, and Claude Code. "How do I connect a client?" in the settings shows the same with a placeholder.
 
@@ -1034,7 +1036,8 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.29.0...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.29.1...HEAD
+[1.29.1]: https://github.com/framatsch/TradeSensei/compare/v1.29.0...v1.29.1
 [1.29.0]: https://github.com/framatsch/TradeSensei/compare/v1.28.1...v1.29.0
 [1.28.1]: https://github.com/framatsch/TradeSensei/compare/v1.28.0...v1.28.1
 [1.28.0]: https://github.com/framatsch/TradeSensei/compare/v1.27.2...v1.28.0
