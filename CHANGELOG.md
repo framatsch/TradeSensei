@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.29.0] - 2026-12-26
+
 ### Added
 - [backend] MCP tokens have permissions and can be limited to single accounts (`add-mcp-token-permissions`). A token lists and runs only the tools it may use, and everything outside its accounts is "not found". New tokens are read only unless stated otherwise. `PATCH /settings/tokens/{id}` changes name, permissions, and accounts of an active token without a new token value.
 - [backend] MCP tool `import_from_broker` starts the import of one account and never runs beside another one. `list_accounts` shows whether an account can be imported and how the last import ended, only for tokens that may import.
@@ -1023,7 +1025,8 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.28.1...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.29.0...HEAD
+[1.29.0]: https://github.com/framatsch/TradeSensei/compare/v1.28.1...v1.29.0
 [1.28.1]: https://github.com/framatsch/TradeSensei/compare/v1.28.0...v1.28.1
 [1.28.0]: https://github.com/framatsch/TradeSensei/compare/v1.27.2...v1.28.0
 [1.27.2]: https://github.com/framatsch/TradeSensei/compare/v1.27.1...v1.27.2
