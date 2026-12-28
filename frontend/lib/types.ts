@@ -97,6 +97,26 @@ export interface AccountSettings {
   flex_custom_from_date: string | null;
   /** UTC timestamp of the last successful SnapTrade fetch (server-maintained). */
   snaptrade_last_sync_at?: string | null;
+  scheduled_sync_enabled?: boolean;
+  scheduled_sync_time?: string;
+  scheduled_sync_weekdays?: number[];
+  scheduled_sync_timezone?: string;
+  scheduled_sync_lookback_days?: number;
+}
+
+export interface AccountSyncSuccessSummary {
+  trigger: "scheduled" | "manual";
+  started_at: string;
+  finished_at: string;
+  trades_created: number;
+  executions_created: number;
+}
+
+export interface AccountSyncErrorSummary {
+  trigger: "scheduled" | "manual";
+  started_at: string;
+  finished_at: string | null;
+  error_message: string;
 }
 
 export interface SnapTradeLinkInfo {
@@ -118,6 +138,8 @@ export interface Account {
   settings: AccountSettings;
   /** Non-secret SnapTrade link metadata; null when unlinked or not a SnapTrade account. */
   snaptrade_link?: SnapTradeLinkInfo | null;
+  last_sync_success?: AccountSyncSuccessSummary | null;
+  last_sync_error?: AccountSyncErrorSummary | null;
   created_at: string;
 }
 

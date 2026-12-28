@@ -17,6 +17,8 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from tests.mcp_helpers import EXISTING_TOKEN_PERMISSIONS
+
 
 async def _register_and_get_pat(client: AsyncClient) -> tuple[str, dict[str, str]]:
     suffix = str(uuid.uuid4())[:8]
@@ -37,7 +39,7 @@ async def _register_and_get_pat(client: AsyncClient) -> tuple[str, dict[str, str
     
     pat_resp = await client.post(
         "/api/v1/settings/tokens",
-        json={"name": "MCP Test"},
+        json={"name": "MCP Test", "scopes": EXISTING_TOKEN_PERMISSIONS},
         headers=headers,
     )
     return pat_resp.json()["data"]["token"], headers

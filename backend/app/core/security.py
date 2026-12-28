@@ -76,6 +76,9 @@ def verify_password(plain: str, hashed: str) -> bool:
     return result
 
 
+_PAT_HASH_MARK = "v2"
+
+
 def generate_pat() -> str:
     """Generate a high-entropy personal access token string."""
     return secrets.token_urlsafe(48)
@@ -84,6 +87,15 @@ def generate_pat() -> str:
 def hash_pat(token: str) -> str:
     """Return a SHA-256 hex digest for a personal access token."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def mark_pat_hash(token_hash: str) -> str:
+    """Return the stored form of a token hash that version 1.28.1 does not find.
+
+    That version knows neither permissions nor accounts of a token and would
+    grant full access. The mark is no hex digit, so a marked hash stays as it is.
+    """
+    return token_hash if token_hash.startswith(_PAT_HASH_MARK) else f"{_PAT_HASH_MARK}{token_hash[: -len(_PAT_HASH_MARK)]}"
 
 
 # ---------------------------------------------------------------------------

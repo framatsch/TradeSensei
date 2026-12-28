@@ -535,6 +535,20 @@ async def test_flex_import_transient_error_returns_503(client: AsyncClient, prim
     assert "temporarily unavailable" in response.json()["detail"]
 
 
+async def test_flex_import_connection_error_returns_503(client: AsyncClient, primary_user: dict[str, Any], override_dependency):
+    """An unreachable IBKR is a temporary failure, not a bad request."""
+    from app.core.exceptions import FlexConnectionError
+
+    override_dependency.fetch_flex_report.side_effect = FlexConnectionError("IBKR could not be reached (ConnectError).")
+    response = await client.post(
+        f"/api/v1/portfolios/{uuid.uuid4()}/imports/flex?account_id={uuid.uuid4()}",
+        json={"query_id": "test", "token": "test"},
+        headers=primary_user["headers"],
+    )
+    assert response.status_code == 503
+    assert "could not be reached" in response.json()["detail"]
+
+
 async def test_flex_import_non_transient_error_returns_400(client: AsyncClient, primary_user: dict[str, Any], override_dependency):
     """A non-transient Flex error (e.g. bad query configuration) stays 400."""
     from app.core.exceptions import FlexAPIError

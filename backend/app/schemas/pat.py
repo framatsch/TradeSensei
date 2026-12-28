@@ -14,8 +14,31 @@
 """Pydantic schemas for personal access token APIs."""
 
 import uuid
+from typing import Annotated, Any
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+
+from app.core.token_permissions import DEFAULT_PERMISSIONS, PERMISSION_LABELS, TokenPermission, missing_requirement
+
+
+def _check_permissions(permissions: list[TokenPermission]) -> list[TokenPermission]:
+    """Refuse a changing permission without the reading one of its area, and drop duplicates."""
+    missing = missing_requirement(set(permissions))
+    if missing is not None:
+        permission, needed = missing
+        raise ValueError(f'"{PERMISSION_LABELS[permission]}" ({permission}) also needs "{PERMISSION_LABELS[needed]}" ({needed}).')
+    return [permission for permission in TokenPermission if permission in permissions]
+
+
+def _drop_duplicates(account_ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    return list(dict.fromkeys(account_ids))
+
+
+PermissionSet = Annotated[list[TokenPermission], Field(min_length=1), AfterValidator(_check_permissions)]
+AccountLimit = Annotated[list[uuid.UUID], Field(min_length=1), AfterValidator(_drop_duplicates)]
+
+_PERMISSIONS_DESCRIPTION = "What the token may do through MCP. A changing permission needs the reading one of its area."
+_ACCOUNTS_DESCRIPTION = "Accounts the token is limited to, or null for all. Check-ins, playbooks and tags are not limited."
 
 
 class PatGenerateRequest(BaseModel):
@@ -33,6 +56,31 @@ class PatGenerateRequest(BaseModel):
         description="Optional UTC expiration timestamp for the token.",
         examples=["2026-08-01T00:00:00Z", None],
     )
+    scopes: PermissionSet = Field(
+        default=list(DEFAULT_PERMISSIONS),
+        description=f'{_PERMISSIONS_DESCRIPTION} Defaults to "Read only".',
+        examples=[["reports:read"]],
+    )
+    account_ids: AccountLimit | None = Field(default=None, description=_ACCOUNTS_DESCRIPTION)
+
+
+class PatUpdateRequest(BaseModel):
+    """Request payload for changing a token. A field that is not sent stays as it is."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=255, description="New token name. Null is refused.")
+    scopes: PermissionSet | None = Field(default=None, description=f"{_PERMISSIONS_DESCRIPTION} Null is refused.")
+    account_ids: AccountLimit | None = Field(
+        default=None,
+        description=f"{_ACCOUNTS_DESCRIPTION} Null must be sent explicitly to remove the limit.",
+    )
+
+    @field_validator("name", "scopes", mode="before")
+    @classmethod
+    def refuse_null(cls, value: Any) -> Any:  # raw input before validation, so of any type
+        """Tell a field sent as null apart from one that was not sent."""
+        if value is None:
+            raise ValueError("must not be null")
+        return value
 
 
 class PatRead(BaseModel):
@@ -46,6 +94,11 @@ class PatRead(BaseModel):
     expires_at: AwareDatetime | None = Field(..., description="UTC token expiry timestamp, or null if no expiry.")
     is_revoked: bool = Field(..., description="Whether the token has been revoked.")
     last_used_at: AwareDatetime | None = Field(..., description="UTC timestamp of last successful use, if any.")
+    scopes: list[TokenPermission] = Field(..., description="What the token may do through MCP.")
+    account_ids: list[uuid.UUID] | None = Field(
+        ...,
+        description="Accounts the token is limited to, or null for all. Deleted accounts stay in the list.",
+    )
 
 
 class PatGenerateResponse(PatRead):

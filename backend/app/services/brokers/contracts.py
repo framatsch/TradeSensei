@@ -183,6 +183,8 @@ class BrokerAdapter:
         account_binding: Payload-to-account binding, or ``None``.
         remote_sync: Remote payload fetch, or ``None``.
         connection: Credential validation, or ``None``.
+        supports_scheduled_sync: Whether ``remote_sync`` may be run by the
+            backend scheduler. Defaults to ``False``.
     """
 
     key: BrokerType
@@ -192,3 +194,4 @@ class BrokerAdapter:
     account_binding: AccountBindingCapability | None = None
     remote_sync: RemoteSyncCapability | None = None
     connection: ConnectionCapability | None = None
+    supports_scheduled_sync: bool = False

@@ -35,6 +35,7 @@ from app.models.trade import Trade
 from app.models.trade_annotation import TradeAnnotation
 from app.models.trade_note import TradeNote
 from app.models.trade_taxonomy import TradeTaxonomy
+from tests.mcp_helpers import EXISTING_TOKEN_PERMISSIONS
 from tests.test_pat_api import _register_and_login
 
 
@@ -42,7 +43,7 @@ async def _create_pat(client: AsyncClient) -> str:
     headers = await _register_and_login(client)
     created = await client.post(
         "/api/v1/settings/tokens",
-        json={"name": f"MCP-{uuid.uuid4().hex[:6]}"},
+        json={"name": f"MCP-{uuid.uuid4().hex[:6]}", "scopes": EXISTING_TOKEN_PERMISSIONS},
         headers=headers,
     )
     assert created.status_code == 201, created.text
@@ -52,7 +53,7 @@ async def _create_pat(client: AsyncClient) -> str:
 async def _create_pat_for_headers(client: AsyncClient, headers: dict[str, str]) -> str:
     created = await client.post(
         "/api/v1/settings/tokens",
-        json={"name": f"MCP-{uuid.uuid4().hex[:6]}"},
+        json={"name": f"MCP-{uuid.uuid4().hex[:6]}", "scopes": EXISTING_TOKEN_PERMISSIONS},
         headers=headers,
     )
     assert created.status_code == 201, created.text
@@ -251,6 +252,7 @@ async def test_mcp_tools_list_returns_all_domain_tools(client: AsyncClient) -> N
     names = {tool["name"] for tool in tools}
     assert names == {
         "get_metadata_schema",
+        "get_trade_legs",
         "list_portfolios",
         "list_accounts",
         "list_checkins",

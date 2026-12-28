@@ -364,8 +364,9 @@ export function ImportForm() {
       void qc.invalidateQueries({ queryKey: ["metrics"] });
       void qc.invalidateQueries({ queryKey: ["tax"] });
       void qc.invalidateQueries({ queryKey: ["stats"] });
-      void qc.invalidateQueries({ queryKey: ["accounts"] });
     },
+    // A failed sync is recorded too, so the account status changes either way.
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["accounts"] }),
   });
 
   const expiredDetail = snaptradeExpiredDetail(syncError);

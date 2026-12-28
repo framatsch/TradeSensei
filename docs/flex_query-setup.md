@@ -144,7 +144,7 @@ Example: abc123def456ghi789jkl012mno345pqr678stu
 Your Flex Query can be fetched via:
 
 ```
-https://www.interactivebrokers.com/Universal/servlet/FlexStatementService.SendRequest?t=TOKEN&q=QUERY_ID&v=3
+https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/SendRequest?t=TOKEN&q=QUERY_ID&v=3
 ```
 
 **Replace:**

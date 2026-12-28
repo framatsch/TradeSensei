@@ -37,6 +37,7 @@ from app.core.exceptions import (
     AccountNotFoundError,
     BrokerRawTransactionNotFoundError,
     FlexAPIError,
+    FlexConnectionError,
     GenericFormatValidationError,
     ImportAccountMismatchError,
     ImportNotAllowedError,
@@ -850,6 +851,11 @@ async def flex_import(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=(f"IBKR Flex API rate limit exceeded. Retry after {exc.wait_seconds} seconds."),
             headers={"Retry-After": str(exc.wait_seconds)},
+        ) from exc
+    except FlexConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
         ) from exc
     except FlexAPIError as exc:
         if is_transient_send_request_error(str(exc)):

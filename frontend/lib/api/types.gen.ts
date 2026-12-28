@@ -204,6 +204,14 @@ export type AccountRead = {
      * Non-secret SnapTrade link metadata; null for other account types or when unlinked.
      */
     snaptrade_link?: SnapTradeLinkInfo | null;
+    /**
+     * Newest successful manual or scheduled broker sync, or null if none.
+     */
+    last_sync_success?: AccountSyncSuccessSummary | null;
+    /**
+     * Newest failed or interrupted (>30 min running) broker sync, or null if none.
+     */
+    last_sync_error?: AccountSyncErrorSummary | null;
 };
 
 /**
@@ -249,6 +257,106 @@ export type AccountSettings = {
      * UTC timestamp of the last successful SnapTrade fetch. Maintained by the server.
      */
     snaptrade_last_sync_at?: string | null;
+    /**
+     * Scheduled Sync Enabled
+     *
+     * Enable automatic scheduled broker sync for this account.
+     */
+    scheduled_sync_enabled?: boolean;
+    /**
+     * Scheduled Sync Time
+     *
+     * Local wall-clock time (24-hour HH:MM) when scheduled sync runs.
+     */
+    scheduled_sync_time?: string;
+    /**
+     * Scheduled Sync Weekdays
+     *
+     * Weekdays when scheduled sync runs (0=Monday .. 6=Sunday). Defaults to Monday–Friday.
+     */
+    scheduled_sync_weekdays?: Array<number>;
+    /**
+     * Scheduled Sync Timezone
+     *
+     * IANA time zone name used to evaluate scheduled_sync_time and weekdays.
+     */
+    scheduled_sync_timezone?: string;
+    /**
+     * Scheduled Sync Lookback Days
+     *
+     * Number of past days fetched by scheduled sync (1–30).
+     */
+    scheduled_sync_lookback_days?: number;
+};
+
+/**
+ * AccountSyncErrorSummary
+ *
+ * Summary of the latest failed or interrupted broker sync for an account.
+ */
+export type AccountSyncErrorSummary = {
+    /**
+     * Trigger
+     *
+     * Whether the run was scheduled or manual.
+     */
+    trigger: 'scheduled' | 'manual';
+    /**
+     * Started At
+     *
+     * UTC timestamp when the sync started.
+     */
+    started_at: string;
+    /**
+     * Finished At
+     *
+     * UTC timestamp when the sync failed, or null if interrupted.
+     */
+    finished_at?: string | null;
+    /**
+     * Error Message
+     *
+     * Credential-free error summary.
+     */
+    error_message: string;
+};
+
+/**
+ * AccountSyncSuccessSummary
+ *
+ * Summary of the latest successful broker sync for an account.
+ */
+export type AccountSyncSuccessSummary = {
+    /**
+     * Trigger
+     *
+     * Whether the run was scheduled or manual.
+     */
+    trigger: 'scheduled' | 'manual';
+    /**
+     * Started At
+     *
+     * UTC timestamp when the sync started.
+     */
+    started_at: string;
+    /**
+     * Finished At
+     *
+     * UTC timestamp when the sync finished.
+     */
+    finished_at: string;
+    /**
+     * Trades Created
+     *
+     * Number of new trades created by this sync.
+     */
+    trades_created: number;
+    /**
+     * Executions Created
+     *
+     * Number of new executions inserted by this sync.
+     */
+    executions_created: number;
 };
 
 /**
@@ -3341,6 +3449,18 @@ export type PatGenerateRequest = {
      * Optional UTC expiration timestamp for the token.
      */
     expires_at?: string | null;
+    /**
+     * Scopes
+     *
+     * What the token may do through MCP. A changing permission needs the reading one of its area. Defaults to "Read only".
+     */
+    scopes?: Array<TokenPermission>;
+    /**
+     * Account Ids
+     *
+     * Accounts the token is limited to, or null for all. Check-ins, playbooks and tags are not limited.
+     */
+    account_ids?: Array<string> | null;
 };
 
 /**
@@ -3385,6 +3505,18 @@ export type PatGenerateResponse = {
      * UTC timestamp of last successful use, if any.
      */
     last_used_at: string | null;
+    /**
+     * Scopes
+     *
+     * What the token may do through MCP.
+     */
+    scopes: Array<TokenPermission>;
+    /**
+     * Account Ids
+     *
+     * Accounts the token is limited to, or null for all. Deleted accounts stay in the list.
+     */
+    account_ids: Array<string> | null;
     /**
      * Token
      *
@@ -3435,6 +3567,44 @@ export type PatRead = {
      * UTC timestamp of last successful use, if any.
      */
     last_used_at: string | null;
+    /**
+     * Scopes
+     *
+     * What the token may do through MCP.
+     */
+    scopes: Array<TokenPermission>;
+    /**
+     * Account Ids
+     *
+     * Accounts the token is limited to, or null for all. Deleted accounts stay in the list.
+     */
+    account_ids: Array<string> | null;
+};
+
+/**
+ * PatUpdateRequest
+ *
+ * Request payload for changing a token. A field that is not sent stays as it is.
+ */
+export type PatUpdateRequest = {
+    /**
+     * Name
+     *
+     * New token name. Null is refused.
+     */
+    name?: string | null;
+    /**
+     * Scopes
+     *
+     * What the token may do through MCP. A changing permission needs the reading one of its area. Null is refused.
+     */
+    scopes?: Array<TokenPermission> | null;
+    /**
+     * Account Ids
+     *
+     * Accounts the token is limited to, or null for all. Check-ins, playbooks and tags are not limited. Null must be sent explicitly to remove the limit.
+     */
+    account_ids?: Array<string> | null;
 };
 
 /**
@@ -4523,6 +4693,24 @@ export type ResponseEnvelopePatGenerateResponse = {
      * The primary response payload. The type depends on the endpoint — e.g. a single TradeRead object or a CursorPage of TradeRead objects.
      */
     data: PatGenerateResponse;
+    /**
+     * Meta
+     *
+     * Optional metadata accompanying the response, such as request identifiers or server-side timing information. Empty by default.
+     */
+    meta?: {
+        [key: string]: unknown;
+    };
+};
+
+/**
+ * ResponseEnvelope[PatRead]
+ */
+export type ResponseEnvelopePatRead = {
+    /**
+     * The primary response payload. The type depends on the endpoint — e.g. a single TradeRead object or a CursorPage of TradeRead objects.
+     */
+    data: PatRead;
     /**
      * Meta
      *
@@ -6181,6 +6369,13 @@ export type TaxonomyUpdate = {
      */
     icon_identifier?: string | null;
 };
+
+/**
+ * TokenPermission
+ *
+ * What an MCP client may do with a token. Each tool needs at most one of them.
+ */
+export type TokenPermission = 'trades:read' | 'trades:document' | 'trades:edit' | 'checkins:read' | 'checkins:write' | 'playbooks:read' | 'playbooks:write' | 'tags:write' | 'reports:read' | 'import:run';
 
 /**
  * TokenResponse
@@ -8571,7 +8766,7 @@ export type TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostDa
 
 export type TestConnectionApiV1PortfoliosPortfolioIdAccountsTestConnectionPostErrors = {
     /**
-     * Credential validation failed.
+     * Credential validation failed. When Schwab rejects the call made with a token-service token (HTTP 401/403), `detail` is `{code: SCHWAB_REQUEST_REJECTED, message, status_code, app_id, source}`.
      */
     400: unknown;
     /**
@@ -14059,6 +14254,44 @@ export type RevokeTokenApiV1SettingsTokensTokenIdDeleteResponses = {
 };
 
 export type RevokeTokenApiV1SettingsTokensTokenIdDeleteResponse = RevokeTokenApiV1SettingsTokensTokenIdDeleteResponses[keyof RevokeTokenApiV1SettingsTokensTokenIdDeleteResponses];
+
+export type UpdateTokenApiV1SettingsTokensTokenIdPatchData = {
+    body: PatUpdateRequest;
+    path: {
+        /**
+         * Token Id
+         */
+        token_id: string;
+    };
+    query?: never;
+    url: '/api/v1/settings/tokens/{token_id}';
+};
+
+export type UpdateTokenApiV1SettingsTokensTokenIdPatchErrors = {
+    /**
+     * Token not found (or owned by another user).
+     */
+    404: unknown;
+    /**
+     * Token is revoked or expired.
+     */
+    409: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateTokenApiV1SettingsTokensTokenIdPatchError = UpdateTokenApiV1SettingsTokensTokenIdPatchErrors[keyof UpdateTokenApiV1SettingsTokensTokenIdPatchErrors];
+
+export type UpdateTokenApiV1SettingsTokensTokenIdPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: ResponseEnvelopePatRead;
+};
+
+export type UpdateTokenApiV1SettingsTokensTokenIdPatchResponse = UpdateTokenApiV1SettingsTokensTokenIdPatchResponses[keyof UpdateTokenApiV1SettingsTokensTokenIdPatchResponses];
 
 export type ListSavedTradeFiltersApiV1SavedTradeFiltersGetData = {
     body?: never;

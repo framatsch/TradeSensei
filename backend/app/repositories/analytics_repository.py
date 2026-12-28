@@ -16,9 +16,9 @@
 import uuid
 from datetime import date
 from decimal import Decimal
-from typing import TypedDict
+from typing import Literal, TypedDict
 
-from sqlalchemy import Date, and_, case, cast, func, or_, select
+from sqlalchemy import Date, String, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -49,6 +49,17 @@ class RawAggregates(TypedDict):
     avg_loss: Decimal
     avg_trade_duration_hours: Decimal | None
     equity_rows: list[EquityRow]
+
+
+class BreakdownRow(TypedDict):
+    """Result of all trades of one month, symbol or asset class in one currency."""
+
+    dimension: Literal["month", "symbol", "asset_class"]
+    value: str
+    currency: str
+    trades: int
+    winning_trades: int
+    pnl: Decimal
 
 
 class AnalyticsRepository:
@@ -170,3 +181,61 @@ class AnalyticsRepository:
             avg_trade_duration_hours=(Decimal(str(aggregate_row.avg_trade_duration_hours)) if aggregate_row.avg_trade_duration_hours is not None else None),
             equity_rows=equity_rows,
         )
+
+    async def compute_breakdowns(
+        self,
+        *,
+        portfolio_id: uuid.UUID,
+        user_id: uuid.UUID,
+        filter_config: DashboardFilterConfig,
+        session: AsyncSession,
+    ) -> list[BreakdownRow]:
+        """Return P&L after commission per month, symbol and asset class, each per currency.
+
+        Counts the same trades and the same P&L as :meth:`compute_summary`.
+        Taxonomy filters are not supported.
+        """
+        trades = (
+            select(
+                func.to_char(cast(Trade.closed_at, Date), "YYYY-MM").label("month"),
+                Trade.symbol.label("symbol"),
+                case((Trade.is_combo, "COMBO"), else_=func.coalesce(cast(Trade.asset_class, String), "UNK")).label("asset_class"),
+                func.coalesce(Trade.currency, "UNK").label("currency"),
+                func.coalesce(Trade.net_pnl, Trade.pnl).label("pnl"),
+            )
+            .join(Account, Account.id == Trade.account_id)
+            .where(and_(*self._base_predicates(portfolio_id, user_id, filter_config)))
+            .subquery()
+        )
+        columns = trades.c
+        stmt = select(
+            columns.month,
+            columns.symbol,
+            columns.asset_class,
+            columns.currency,
+            func.count().label("trades"),
+            func.count().filter(columns.pnl > 0).label("winning_trades"),
+            func.sum(columns.pnl).label("pnl"),
+        ).group_by(
+            func.grouping_sets(
+                tuple_(columns.currency, columns.month),
+                tuple_(columns.currency, columns.symbol),
+                tuple_(columns.currency, columns.asset_class),
+            )
+        )
+        # Each row has a value in exactly one of the three columns: none of them is null in the subquery.
+        dimensions: tuple[Literal["month", "symbol", "asset_class"], ...] = ("month", "symbol", "asset_class")
+        rows = [
+            BreakdownRow(
+                dimension=dimension,
+                value=value,
+                currency=row.currency,
+                trades=row.trades,
+                winning_trades=row.winning_trades,
+                pnl=row.pnl,
+            )
+            for row in (await session.execute(stmt)).all()
+            for dimension in dimensions
+            if (value := getattr(row, dimension)) is not None
+        ]
+        return sorted(rows, key=lambda row: (row["dimension"], row["value"], row["currency"]))

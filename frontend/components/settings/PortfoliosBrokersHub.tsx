@@ -52,6 +52,17 @@ interface AccountRowProps {
   onEdit: (account: Account) => void;
 }
 
+function formatSyncTimestamp(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso;
+  }
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(parsed);
+}
+
 function AccountRow({ account, portfolio, onEdit }: AccountRowProps) {
   const statusBadge = !account.is_active
     ? { label: "Inactive", className: "badge-neutral" }
@@ -60,29 +71,69 @@ function AccountRow({ account, portfolio, onEdit }: AccountRowProps) {
       : { label: "Manual", className: "badge-caution" };
 
   const brokerBadge = BROKER_TYPE_BADGES[account.type] || BROKER_TYPE_BADGES.manual;
+  const lastSuccess = account.last_sync_success ?? null;
+  const lastError = account.last_sync_error ?? null;
+  const showError =
+    lastError !== null &&
+    (!lastSuccess || new Date(lastError.started_at).getTime() > new Date(lastSuccess.started_at).getTime());
+  const autoEnabled = Boolean(account.settings?.scheduled_sync_enabled);
+  const autoTime = account.settings?.scheduled_sync_time ?? "07:00";
 
   return (
-    <div className="flex items-center justify-between px-4 py-3 bg-muted/20 rounded-md border border-border/50">
-      <div className="flex items-center gap-3">
-        <span className="text-sm font-medium text-foreground">{account.name}</span>
-        {account.account_number && (
-          <span className="text-xs text-muted-foreground font-mono bg-muted/50 px-1.5 py-0.5 rounded">
-            {account.account_number}
+    <div className="panel-sub px-4 py-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <span className="text-sm font-medium text-foreground">{account.name}</span>
+          {account.account_number && (
+            <span className="text-xs text-muted-foreground font-mono tabular-nums bg-background border border-border px-1.5 py-0.5 rounded">
+              {account.account_number}
+            </span>
+          )}
+          <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${brokerBadge}`}>
+            {BROKER_TYPE_LABELS[account.type] || "Manual"}
           </span>
-        )}
-        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${brokerBadge}`}>
-          {BROKER_TYPE_LABELS[account.type] || "Manual"}
-        </span>
-        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${statusBadge.className}`}>
-          {statusBadge.label}
-        </span>
+          <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${statusBadge.className}`}>
+            {statusBadge.label}
+          </span>
+          {autoEnabled && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-mono tabular-nums badge-neutral">
+              Auto {autoTime}
+            </span>
+          )}
+        </div>
+        <button
+          onClick={() => onEdit(account)}
+          className="p-1.5 text-muted-foreground hover:text-foreground rounded-md hover:bg-background transition-colors shrink-0"
+        >
+          <Edit2 className="h-4 w-4" />
+        </button>
       </div>
-      <button
-        onClick={() => onEdit(account)}
-        className="p-1.5 text-muted-foreground hover:text-foreground rounded-md hover:bg-muted/50 transition-colors"
-      >
-        <Edit2 className="h-4 w-4" />
-      </button>
+
+      {(lastSuccess || showError) && (
+        <div className="space-y-1.5 pt-1 border-t border-border">
+          {lastSuccess && (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-success shrink-0" />
+              <span>Last sync</span>
+              <span className="font-mono tabular-nums text-foreground">
+                {formatSyncTimestamp(lastSuccess.finished_at)}
+              </span>
+              <span className="font-mono tabular-nums">
+                {lastSuccess.trades_created} trades, {lastSuccess.executions_created} executions
+              </span>
+            </p>
+          )}
+          {showError && lastError && (
+            <div className="surface-danger rounded-md px-2.5 py-1.5 flex items-start gap-2 text-xs text-danger">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <span className="font-mono tabular-nums mr-1.5">{formatSyncTimestamp(lastError.started_at)}</span>
+                <span className="break-words">{lastError.error_message}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

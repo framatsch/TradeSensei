@@ -30,7 +30,7 @@ Aggregation input is always rebuilt from immutable logical executions.
 import logging
 import uuid
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -109,6 +109,9 @@ class _OpenComboPosition:
     anomalous_close_attached: bool = False
 
 
+_COMBO_UNIT_DECIMALS = 6
+
+
 def _combo_contract_key(legs: Sequence[TradeCreate]) -> tuple[tuple[str, Decimal], ...]:
     """Generate a deterministic grouping key for a COMBO order.
 
@@ -130,8 +133,11 @@ def _combo_unit_count(quantities_by_conid: dict[str, Decimal]) -> Decimal | None
     same absolute quantity (e.g. BUY 1 / SELL 1). Ratio spreads (e.g. 2:1) have
     differing per-leg quantities and cannot be split unit-by-unit with this simple
     scheme; ``None`` signals the caller to fall back to exact whole-order matching.
+
+    Shares of a divided execution are stored with eight decimals, so three thirds
+    add up to 0.99999999. Rounding keeps such sums equal to whole contracts.
     """
-    values = set(quantities_by_conid.values())
+    values = {round(quantity, _COMBO_UNIT_DECIMALS) for quantity in quantities_by_conid.values()}
     if len(values) != 1:
         return None
     return next(iter(values))
@@ -170,9 +176,59 @@ def _derive_combo_direction(opening_net_cash: Decimal) -> Direction:
     return Direction.LONG
 
 
+def _reserve_fixed_closes(
+    groups: Sequence[_ComboOrderGroup],
+    trade_by_execution_id: Mapping[uuid.UUID, uuid.UUID],
+) -> dict[str, tuple[list[TradeCreate], Decimal]]:
+    """Take closing legs that already belong to an open position out of their orders.
+
+    A closing order can be shared: its other shares are matched again, but the
+    share of an isolated trade must stay with that trade.
+
+    Args:
+        groups: Combo orders; reserved legs are removed from them.
+        trade_by_execution_id: Trade of every execution held by an isolated open trade.
+
+    Returns:
+        Reserved legs and their unit count by opening order id. Legs that do
+        not close whole units of the opening contracts stay in their order.
+    """
+
+    def trade_of(leg: TradeCreate) -> uuid.UUID | None:
+        source_id = leg.source_execution_id
+        return trade_by_execution_id.get(source_id) if isinstance(source_id, uuid.UUID) else None
+
+    # Orders that mix opening and closing legs are left for the caller to report.
+    opening_groups = [group for group in groups if {leg.open_close for leg in group.legs} == {"O"}]
+    closing_groups = [group for group in groups if {leg.open_close for leg in group.legs} == {"C"}]
+    reserved: dict[str, tuple[list[TradeCreate], Decimal]] = {}
+    for opening in opening_groups:
+        trade_ids = {trade_of(leg) for leg in opening.legs}
+        trade_id = next(iter(trade_ids)) if len(trade_ids) == 1 else None
+        opening_quantities = dict(_combo_contract_key(opening.legs))
+        opening_units = _combo_unit_count(opening_quantities)
+        if trade_id is None or opening_units is None:
+            continue
+        fixed: list[TradeCreate] = []
+        fixed_units = Decimal("0")
+        for group in closing_groups:
+            legs = [leg for leg in group.legs if trade_of(leg) == trade_id]
+            quantities = dict(_combo_contract_key(legs))
+            units = _combo_unit_count(quantities) if quantities.keys() == opening_quantities.keys() else None
+            if units is None or fixed_units + units > opening_units:
+                continue
+            fixed.extend(legs)
+            fixed_units += units
+            group.legs = [leg for leg in group.legs if not any(leg is taken for taken in legs)]
+        if fixed:
+            reserved[opening.order_id] = (fixed, fixed_units)
+    return reserved
+
+
 def build_combo_positions(
     executions: Sequence[TradeCreate],
     protected_contracts: set[tuple[str, str | None]] | None = None,
+    fixed_trade_by_execution_id: Mapping[uuid.UUID, uuid.UUID] | None = None,
 ) -> ComboBuildResult:
     """Build COMBO trades from enriched execution rows.
 
@@ -195,6 +251,9 @@ def build_combo_positions(
             from this aggregation input because they belong to an isolated
             protected trade — so the "unmatched combo close" warning is
             demoted to a debug log instead of surfaced as a warning.
+        fixed_trade_by_execution_id: Trade of every execution held by an open
+            metadata-protected trade. Its closing legs stay with it and are
+            not matched again.
     """
 
     by_order: dict[str, list[TradeCreate]] = {}
@@ -219,9 +278,10 @@ def build_combo_positions(
 
     open_positions: list[_OpenComboPosition] = []
     warnings: list[str] = []
+    reserved_closes = _reserve_fixed_closes(combo_groups, fixed_trade_by_execution_id or {})
 
     sorted_groups = sorted(
-        combo_groups,
+        (group for group in combo_groups if group.legs),
         key=lambda group: min((leg.opened_at for leg in group.legs), default=datetime.min.replace(tzinfo=UTC)),
     )
 
@@ -245,6 +305,7 @@ def build_combo_positions(
             )
             group_db_trade_id = next((leg.db_trade_id for leg in group.legs if leg.db_trade_id is not None), None)
             unit_count = _combo_unit_count(quantities_by_conid)
+            fixed_legs, fixed_units = reserved_closes.get(group.order_id, ([], Decimal("0")))
 
             # Each opening order becomes its own distinct combo position — even
             # when an identical contract set is already open for this underlying
@@ -260,9 +321,9 @@ def build_combo_positions(
                     contract_set=contract_set,
                     quantities_by_conid=quantities_by_conid,
                     unit_count=unit_count,
-                    remaining_units=unit_count,
+                    remaining_units=None if unit_count is None else unit_count - fixed_units,
                     open_legs=list(group.legs),
-                    close_legs=[],
+                    close_legs=list(fixed_legs),
                     opening_net_cash=opening_net_cash,
                     db_trade_id=group_db_trade_id,
                 )
@@ -280,7 +341,7 @@ def build_combo_positions(
             for position in open_positions
             if position.symbol == symbol
             and position.contract_set == contract_set
-            and not position.close_legs
+            and not position.anomalous_close_attached
             and (position.remaining_units is None or position.remaining_units > Decimal("0"))
         ]
 
@@ -288,7 +349,7 @@ def build_combo_positions(
             # Ratio spread (mismatched per-leg quantities) — cannot split
             # unit-by-unit; fall back to exact whole-order matching only.
             matched_position = next(
-                (position for position in candidates if position.quantities_by_conid == quantities_by_conid),
+                (position for position in candidates if not position.close_legs and position.quantities_by_conid == quantities_by_conid),
                 None,
             )
             if matched_position is not None:
@@ -342,12 +403,15 @@ def build_combo_positions(
         legs = [*position.open_legs, *position.close_legs]
         opened_at = min(leg.opened_at for leg in position.open_legs)
         closed_at: datetime | None = None
-        if position.close_legs and not position.anomalous_close_attached:
+        # A partly closed position stays open, without realized P&L, until its
+        # last unit is closed. Later closing orders keep matching it.
+        is_closed = position.remaining_units == Decimal("0") and not position.anomalous_close_attached
+        if is_closed:
             closed_at = max(leg.opened_at for leg in position.close_legs)
 
         total_commission = sum(((leg.commission or Decimal("0")) for leg in legs), Decimal("0"))
         closing_pnls = [leg.pnl for leg in position.close_legs if leg.pnl is not None]
-        pnl = sum(closing_pnls, Decimal("0")) if closing_pnls and not position.anomalous_close_attached else None
+        pnl = sum(closing_pnls, Decimal("0")) if closing_pnls and is_closed else None
         net_pnl = (pnl - total_commission) if pnl is not None else None
 
         combo_trade = TradeCreate(

@@ -752,6 +752,16 @@ class TradeRepository:
         )
         return trade
 
+    async def list_owned_ids(self, trade_ids: Sequence[uuid.UUID], user_id: uuid.UUID) -> set[uuid.UUID]:
+        """Return those of the given ids that are trades of the user."""
+        stmt = select(Trade.id).where(Trade.id.in_(trade_ids), Trade.user_id == user_id)
+        return set((await self._session.execute(stmt)).scalars().all())
+
+    async def get_account_id(self, trade_id: uuid.UUID, user_id: uuid.UUID) -> uuid.UUID | None:
+        """Return the account of an owned trade without loading the trade into the session."""
+        stmt = select(Trade.account_id).where(Trade.id == trade_id, Trade.user_id == user_id)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def mark_manually_edited(self, trade_id: uuid.UUID, user_id: uuid.UUID) -> None:
         """Mark a trade as manually edited to protect its metadata from broker sync."""
         from sqlalchemy import update as sa_update
@@ -930,6 +940,9 @@ class TradeRepository:
                 )
             )
 
+        if taxonomy_ids:
+            await self._session.execute(sa_update(Trade).where(Trade.id.in_(owned_ids), Trade.user_id == user_id).values(is_manually_edited=True))
+
         await self._session.flush()
         return len(owned_ids)
 
@@ -1027,6 +1040,32 @@ class TradeRepository:
         await self._session.flush()
         return len(updated)
 
+    async def inherit_documentation(self, *, source_trade_id: uuid.UUID, target: Trade, user_id: uuid.UUID) -> None:
+        """Copy the documentation of a trade to a trade that was split from it.
+
+        Copies the fields that also propagate between open siblings: journal,
+        playbook, rating and tags. Does nothing when none of them is set.
+
+        Args:
+            source_trade_id: Documented trade to copy from.
+            target: Newly created trade that receives the documentation.
+            user_id: UUID of the owning user.
+        """
+        source = await self.get_by_id(source_trade_id, user_id)
+        if source is None:
+            return
+        taxonomy_stmt = select(TradeTaxonomy.taxonomy_id).where(TradeTaxonomy.trade_id == source_trade_id)
+        taxonomy_ids = list((await self._session.execute(taxonomy_stmt)).scalars().all())
+        if source.journal is None and source.playbook_id is None and source.user_rating is None and not taxonomy_ids:
+            return
+        target.journal = source.journal
+        target.playbook_id = source.playbook_id
+        target.user_rating = source.user_rating
+        target.is_manually_edited = True
+        if taxonomy_ids:
+            await self._set_taxonomies(target, taxonomy_ids)
+        await self._session.flush()
+
     async def propagate_metadata_to_open_position_group(
         self,
         *,
@@ -1075,6 +1114,7 @@ class TradeRepository:
         compare_time = compare_updated_at or source_trade.updated_at
 
         if scalar_values:
+            scalar_values["is_manually_edited"] = True
             # Bulk UPDATE with last-write-wins guard: only touch siblings whose
             # updated_at is older than (or equal to) the source's updated_at.
             stmt = (
@@ -1100,6 +1140,11 @@ class TradeRepository:
             eligible = [s for s in siblings if s.id != source_trade.id and s.updated_at <= compare_time]
             for sibling in eligible:
                 await self._set_taxonomies(sibling, data.taxonomy_ids)
+                sibling.is_manually_edited = True
+            if eligible:
+                await self._session.execute(
+                    sa_update(Trade).where(Trade.id.in_([s.id for s in eligible]), Trade.user_id == user_id).values(is_manually_edited=True)
+                )
             await self._session.flush()
             # If scalar_values was empty (only taxonomy changed), set count from eligible.
             if not scalar_values:

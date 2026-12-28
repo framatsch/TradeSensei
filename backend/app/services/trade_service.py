@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.constants import PROTECTED_METADATA_COLUMNS, SCREENSHOT_MAX_FILE_SIZE_MB
+from app.core.constants import PROTECTED_METADATA_UPDATE_FIELDS, SCREENSHOT_MAX_FILE_SIZE_MB
 from app.core.exceptions import InvalidCursorError, TradeNotFoundError
 from app.models.corporate_action import CorporateAction
 from app.models.logical_execution import EXECUTION_ORIGIN_MANUAL
@@ -592,7 +592,7 @@ class TradeService:
         if trade is None:
             raise TradeNotFoundError(f"Trade {trade_id} not found.")
         pre_update_updated_at = trade.updated_at
-        should_mark_execution_user_modified = bool(PROTECTED_METADATA_COLUMNS & data.model_fields_set)
+        should_mark_execution_user_modified = bool(PROTECTED_METADATA_UPDATE_FIELDS & data.model_fields_set)
         updated = await self._repo.update(trade, data)
 
         if should_mark_execution_user_modified:
@@ -782,12 +782,16 @@ class TradeService:
         trade_ids: list[uuid.UUID],
         user_id: uuid.UUID,
         portfolio_id: uuid.UUID | None = None,
+        survivor_id: uuid.UUID | None = None,
     ) -> TradeRead:
         """Merge multiple trades into a single trade.
 
         Args:
             trade_ids: The UUIDs of the trades to merge.
             user_id: The authenticated user's ID.
+            survivor_id: The trade that remains, with its spread flag unchanged.
+                By default the trade opened first remains and the merged legs
+                decide whether it is a spread.
 
         Returns:
             The surviving TradeRead.
@@ -813,7 +817,9 @@ class TradeService:
             raise ValueError("Trades must have the same symbol and account to be merged.")
 
         # Sort trades by opened_at
-        trades.sort(key=lambda t: t.opened_at)
+        trades.sort(key=lambda t: (t.id != survivor_id, t.opened_at, t.id))
+        if survivor_id is not None and trades[0].id != survivor_id:
+            raise ValueError("The surviving trade must be one of the merged trades.")
         survivor = trades[0]
         non_survivors = trades[1:]
 
@@ -838,7 +844,8 @@ class TradeService:
 
             # Move taxonomy assignments
             survivor_taxonomy_ids = {assignment.taxonomy_id for assignment in survivor.taxonomy_assignments}
-            for assignment in t.taxonomy_assignments:
+            # Moving an assignment removes it from the collection it came from.
+            for assignment in list(t.taxonomy_assignments):
                 if assignment.taxonomy_id not in survivor_taxonomy_ids:
                     survivor.taxonomy_assignments.append(assignment)
 
@@ -852,7 +859,7 @@ class TradeService:
 
         survivor_execs = await exec_repo.list_by_trade_id(survivor.id)
         distinct_conids = {ex.conid for ex in survivor_execs if ex.deleted is False and ex.conid is not None}
-        merge_becomes_combo = len(distinct_conids) >= 2
+        merge_becomes_combo = survivor.is_combo if survivor_id is not None else len(distinct_conids) >= 2
 
         if not merge_becomes_combo:
             non_combo_asset_classes = {t.asset_class for t in trades if not t.is_combo}

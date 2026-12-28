@@ -2,9 +2,7 @@
 
 ## Purpose
 Define expected behavior for the inline execution leg editor, including direction, timestamp, and P&L edits.
-
 ## Requirements
-
 ### Requirement: Direction is editable in the execution leg inline editor
 The system SHALL allow users to change the `direction` (LONG / SHORT) of an execution leg via a two-state toggle in the inline edit form. Submitting the change SHALL send a `PATCH /api/v1/executions/{id}` request with `{"direction": "<new_value>"}` and re-aggregate the parent trade.
 
@@ -157,3 +155,15 @@ The system SHALL log the applied Alembic revision head at INFO level after runni
 #### Scenario: Pending migrations applied on startup
 - **WHEN** the backend starts and one or more migrations are pending
 - **THEN** the startup log contains the revision before and after the upgrade, e.g. `Upgraded database from 4e095dd6e4c5 to 3bbca280b48e (head)`
+
+### Requirement: Editing a leg keeps an open spread open
+When a leg of an open combo trade is edited, the system SHALL keep the trade open and without P&L as long as one of its contracts is still open.
+
+#### Scenario: Commission corrected on an open spread
+- **WHEN** the user or an agent changes the commission of a leg of an open spread
+- **THEN** `closed_at`, `pnl` and `net_pnl` SHALL stay empty
+
+#### Scenario: Partly closed spread
+- **WHEN** a leg of an open spread is changed of which one of two units is already closed
+- **THEN** `closed_at`, `pnl` and `net_pnl` SHALL stay empty
+

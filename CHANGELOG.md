@@ -10,6 +10,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - [frontend] Trade form, Advanced Mode: quantity, average entry price, commission and open/close dates are recalculated while you type leg values. Before, they could stay at the values of the empty leg.
 
+## [1.29.1] - 2026-12-26
+
+### Added
+- [frontend] A new token comes with a ready configuration for Claude Desktop, the Claude connector, and Claude Code. "How do I connect a client?" in the settings shows the same with a placeholder.
+
+### Changed
+- [frontend] The dialog to generate and edit tokens is wider and shows permissions and accounts side by side, so that it needs no scrolling on a computer.
+
+### Fixed
+- [docs] The instructions for Claude Desktop named a package that does not exist.
+
+## [1.29.0] - 2026-12-26
+
+### Added
+- [backend] MCP tokens have permissions and can be limited to single accounts (`add-mcp-token-permissions`). A token lists and runs only the tools it may use, and everything outside its accounts is "not found". New tokens are read only unless stated otherwise. `PATCH /settings/tokens/{id}` changes name, permissions, and accounts of an active token without a new token value.
+- [backend] MCP tool `import_from_broker` starts the import of one account and never runs beside another one. `list_accounts` shows whether an account can be imported and how the last import ended, only for tokens that may import.
+- [backend] MCP tool `get_performance_report` returns key figures and P&L per month, symbol, and asset class, after commission and without single trades.
+- [frontend] One dialog to generate and edit tokens, with presets, single permissions, and accounts. The token list shows both.
+
+### Changed
+- [backend] Existing tokens keep their tools and see all accounts. `get_trade_legs` only reads and is now available to them as well. "Allow changing trades" became the permission "Change trades" and can be changed later.
+- [backend] The MCP tool `update_taxonomy` no longer says how many trades or check-ins use a tag when it refuses to remove a scope.
+- [backend] A token that is created or edited by this version is refused by 1.28.1 and older, because these do not know the limits. While the update is rolled out, creating a token can fail for a short time. After a return to 1.28.1, tokens can be created again only after `alembic downgrade b7c4e19d2f60`, which revokes the tokens created or edited in the meantime.
+
+### Removed
+- [backend] `can_edit_trades` in the token API, replaced by `scopes`.
+
+### Security
+- [backend] A legacy MCP stream (`/mcp/sse`) belongs to the token that opened it. Before, another token of the same user could post to it or take it over by its session id.
+
+## [1.28.1] - 2026-12-24
+
+### Changed
+- [backend] The tools that change trades (`get_trade_legs`, `close_trade`, `edit_trade_leg`) are now part of the normal MCP connection `/mcp`, so that no second connection is needed. They are listed only for tokens with "Allow changing trades" and marked as reading or changing data, so that a client can ask for approval per tool.
+
+### Removed
+- [backend] The separate MCP endpoint `POST /mcp/trade-editing` from 1.28.0.
+
+## [1.28.0] - 2026-12-24
+
+### Added
+- [backend] Separate MCP endpoint `POST /mcp/trade-editing` that lets an agent change trades (`add-mcp-trade-editing`): `get_trade_legs`, `close_trade`, and `edit_trade_leg`. `close_trade` closes a spread whose short leg was bought back while the worthless long leg stays open at the broker. Every change is previewed first, is stored only with the returned confirmation code, and is protected from later imports.
+- [backend] Personal access tokens have a permission `can_edit_trades` (default `false`, set only at creation). The new endpoint answers 403 without it. Existing tokens and the tools at `/mcp` are not affected.
+- [frontend] "Allow changing trades" when generating a token, and a marker for such tokens in the token list.
+
+### Fixed
+- [backend] Editing a leg of an open spread no longer marks the spread as closed.
+- [backend] Merging trades keeps all tags of the merged trades. Before, every second tag was lost. Merging more than two trades at once no longer fails.
+
+## [1.27.2] - 2026-12-24
+
+### Fixed
+- [backend] IBKR Flex sync uses the documented endpoint (`ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService`) and period parameter `p`. The old endpoint rejected syncs with a period override with "Statement could not be generated at this time" although the connection test succeeded. `tools/ibkr_cli.py` got the same fix.
+- [backend] IBKR Flex client repeats a failed connection setup up to 3 times (10 s connect timeout each) and logs the underlying cause (DNS, TLS, refused) without URL or token. If IBKR stays unreachable, connection test, sync, and `/imports/flex` return HTTP 503 instead of 400. Requests that reached IBKR are still never repeated.
+
+## [1.27.1] - 2026-12-24
+
+### Fixed
+- [backend] Later imports no longer take legs away from documented trades and their siblings when one broker execution belongs to several trades (`keep-split-legs-of-documented-trades`). The share of a documented trade stays in place, and the rest of the execution is merged into one row and distributed again on each import. Covers stocks, spreads, position flips, fills in the same second, and overwrite imports.
+- [backend] Selling part of an open documented trade no longer makes the rest of the position disappear. The rest stays open as its own trade and inherits journal, playbook, rating, and tags.
+- [backend] A documented trade no longer absorbs or blocks other positions of the same contract that were opened in the same second.
+- [backend] A spread that is closed in several orders (for example one of two contracts first) stays open until its last contract is closed. Later closing orders are matched to the same trade instead of being reported as unmatched, and the trade shows its complete P&L once it is closed. Spreads that were marked closed too early become open again on the next import with new executions, unless they are documented.
+
+### Changed
+- [backend] Overwrite imports (`overwrite_manually_edited=true`) keep manually edited execution shares that belong to a documented trade.
+
+## [1.27.0] - 2026-12-22
+
+### Added
+- [backend] Per-account scheduled broker sync (`add-scheduled-broker-sync`): `AccountSettings` gains `scheduled_sync_enabled` (default `false`), `scheduled_sync_time` (`07:00`), `scheduled_sync_weekdays` (Mon–Fri), `scheduled_sync_timezone` (IANA), and `scheduled_sync_lookback_days` (default `7`, range `1–30`). Unsupported brokers reject enabling with HTTP 422.
+- [backend] `BrokerAdapter.supports_scheduled_sync` (default `False`; `True` for `ibkr`, `schwab`, `snaptrade`) and an in-process scheduler loop (`app/services/scheduled_sync.py`) started in the FastAPI lifespan. Due checks use the scheduled local day (DST-safe, 60-minute missed-start window across midnight), catch up to the last success plus one day (max 365 days), run accounts sequentially with a 10-minute limit, and never use `overwrite_manually_edited`.
+- [backend] `broker_import_runs` table and RLS policy (`user_isolation`) recording manual and scheduled runs (`running`/`success`/`failed`), counts (`trades_created`, `executions_created`), and redacted errors separately from rolled-back imports.
+- [backend] `AccountRead` exposes `last_sync_success` and `last_sync_error` (reporting `running` rows older than 30 minutes as `"Interrupted"`).
+- [frontend] Automatic Sync controls in `BrokerAccountEditModal` (enable runs a connection test; pause saves without a test and keeps schedule settings; lookback sits under collapsed "Advanced options") and last sync status/error display in `PortfoliosBrokersHub`.
+
+### Fixed
+- [backend] `ImportService.import_trades()` and `fresh_start_import()` lock the account row via `AccountRepository.lock_by_id()` to prevent concurrent imports on the same account.
+- [backend] `SnapTradeRemoteSync` writes only `snaptrade_last_sync_at` via atomic JSONB merge (`AccountRepository.set_settings_key`) so concurrent schedule edits are preserved.
+- [backend] Mark trades as `is_manually_edited=True` across MCP `sync_trade_metadata` and `link_trade_playbook`, bulk tagging, tag-only trade updates, and open-position metadata propagation, plus a one-off migration backfill for existing documented trades.
+- [backend] IBKR Flex client sends `period` as a clamped day count (`1–365`) instead of a `YYYYMMDD` date, fixes swapped error codes (`1018` rate limit, `1019` generation in progress), and polls every 10 s (max 6 attempts).
+- [frontend] The broker account dialog no longer sends a Schwab token source when the stored credentials could not be loaded, and a failed manual sync refreshes the account status.
+
+### Security
+- [backend] IBKR Flex HTTP errors omit request URLs and tokens (status code only, error cause suppressed), `httpx`/`httpcore` loggers are raised to `WARNING`, and stored sync run errors and sync error responses redact account credential values and query-string secrets.
+
 ## [1.26.1] - 2026-12-20
 
 ### Fixed
@@ -954,7 +1039,17 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.24.0...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.29.1...HEAD
+[1.29.1]: https://github.com/framatsch/TradeSensei/compare/v1.29.0...v1.29.1
+[1.29.0]: https://github.com/framatsch/TradeSensei/compare/v1.28.1...v1.29.0
+[1.28.1]: https://github.com/framatsch/TradeSensei/compare/v1.28.0...v1.28.1
+[1.28.0]: https://github.com/framatsch/TradeSensei/compare/v1.27.2...v1.28.0
+[1.27.2]: https://github.com/framatsch/TradeSensei/compare/v1.27.1...v1.27.2
+[1.27.1]: https://github.com/framatsch/TradeSensei/compare/v1.27.0...v1.27.1
+[1.27.0]: https://github.com/framatsch/TradeSensei/compare/v1.26.1...v1.27.0
+[1.26.1]: https://github.com/framatsch/TradeSensei/compare/v1.26.0...v1.26.1
+[1.26.0]: https://github.com/framatsch/TradeSensei/compare/v1.25.0...v1.26.0
+[1.25.0]: https://github.com/framatsch/TradeSensei/compare/v1.24.0...v1.25.0
 [1.13.0]: https://github.com/framatsch/TradeSensei/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/framatsch/TradeSensei/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/framatsch/TradeSensei/compare/v1.10.0...v1.11.0

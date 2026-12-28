@@ -17,8 +17,8 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Text, func
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -58,10 +58,23 @@ class PersonalAccessToken(Base):
         server_default="false",
     )
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    # None means all accounts. The id of a deleted account stays, so that a limit never turns into "all accounts".
+    account_ids: Mapped[list[uuid.UUID] | None] = mapped_column(ARRAY(UUID(as_uuid=True)))
+    # Replaced by ``scopes``. Only version 1.28.1 still reads it, during the rollout. Drop it in a later release.
+    can_edit_trades: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+    )
 
     owner: Mapped["User"] = relationship(
         "User",
         back_populates="personal_access_tokens",
     )
 
-    __table_args__ = (Index("ix_personal_access_tokens_user_created", "user_id", "created_at"),)
+    __table_args__ = (
+        CheckConstraint("cardinality(scopes) > 0", name="ck_personal_access_tokens_scopes_not_empty"),
+        Index("ix_personal_access_tokens_user_created", "user_id", "created_at"),
+    )

@@ -20,6 +20,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.exceptions import (
     BrokerReauthorizationRequiredError,
@@ -28,6 +29,7 @@ from app.core.exceptions import (
     UpstreamServiceUnavailableError,
 )
 from app.models.account import Account, AccountType
+from app.repositories.account_repository import AccountRepository
 from app.services.brokers.contracts import (
     BrokerAdapter,
     BrokerType,
@@ -140,9 +142,14 @@ class SnapTradeRemoteSync:
         transactions = await _fetch_transactions(client, snaptrade_account_id, start, today, authorization_id)
         orders = await _fetch_orders_best_effort(client, snaptrade_account_id, authorization_id) if _has_recent_untimed_date(transactions, today) else []
 
-        account.settings = {**(account.settings or {}), _LAST_SYNC_SETTING: datetime.now(UTC).isoformat()}
-        session.add(account)
-        await session.flush()
+        synced_at = datetime.now(UTC).isoformat()
+        await AccountRepository(session).set_settings_key(
+            account.id,
+            account.user_id,
+            _LAST_SYNC_SETTING,
+            synced_at,
+        )
+        set_committed_value(account, "settings", {**(account.settings or {}), _LAST_SYNC_SETTING: synced_at})
 
         envelope: dict[str, Any] = {
             "format": SNAPTRADE_ENVELOPE_FORMAT,
@@ -218,4 +225,5 @@ SNAPTRADE_ADAPTER = BrokerAdapter(
     account_binding=SnapTradeAccountBinding(),
     remote_sync=SnapTradeRemoteSync(),
     connection=SnapTradeConnection(),
+    supports_scheduled_sync=True,
 )

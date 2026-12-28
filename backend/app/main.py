@@ -17,6 +17,8 @@ Creates and configures the :class:`fastapi.FastAPI` instance, registers
 middleware, mounts all API routers, and applies startup migrations.
 """
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -30,11 +32,13 @@ from app.api.mcp import router as mcp_router
 from app.api.v1.router import router as v1_router
 from app.core.audit_middleware import AuditMiddleware
 from app.core.config import settings
-from app.core.logging import configure_uvicorn_logging
+from app.core.database import async_session_factory
+from app.core.logging import configure_third_party_logging, configure_uvicorn_logging
 from app.core.migrations import run_migrations_on_startup
 from app.core.openapi import register_execution_format_components
 from app.core.validation_errors import validation_exception_handler
 from app.schemas.common import ResponseEnvelope
+from app.services.scheduled_sync import run_scheduler_loop
 
 
 @asynccontextmanager
@@ -52,9 +56,14 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         timeout=15.0,
         follow_redirects=True,
     )
+    scheduler_task = asyncio.create_task(run_scheduler_loop(async_session_factory))
+    application.state.scheduled_sync_task = scheduler_task
     try:
         yield
     finally:
+        scheduler_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await scheduler_task
         await application.state.market_data_http_client.aclose()
 
 
@@ -64,6 +73,7 @@ def create_app() -> FastAPI:
     Returns:
         A fully configured :class:`FastAPI` instance ready to be served.
     """
+    configure_third_party_logging()
     application = FastAPI(
         title="Trade Sensei API",
         description=("REST API for the Trade Sensei Platform — trade recording, performance metrics, and analysis."),

@@ -20,6 +20,7 @@ discover every table when it inspects ``Base.metadata``.
 from app.models.account import Account as Account
 from app.models.account_property import AccountProperty as AccountProperty
 from app.models.annotation_definition import AnnotationDefinition as AnnotationDefinition
+from app.models.broker_import_run import BrokerImportRun as BrokerImportRun
 from app.models.broker_raw_transaction import (
     BrokerRawTransaction as BrokerRawTransaction,
 )

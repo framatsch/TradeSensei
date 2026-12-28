@@ -77,12 +77,20 @@ class UvicornReloaderFilter(logging.Filter):
         )
 
 
+def configure_third_party_logging() -> None:
+    """Raise noisy HTTP client loggers so request URLs with tokens are not logged."""
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+
+
 def configure_uvicorn_logging(*, suppress_reloader: bool = True) -> None:
     """Apply custom filters to uvicorn's loggers.
 
     This function should be called during application startup to
     suppress health endpoint access logs and reloader messages.
     """
+    configure_third_party_logging()
+
     # Filter out /health endpoint from access logs
     access_logger = logging.getLogger("uvicorn.access")
     access_logger.addFilter(HealthEndpointFilter())

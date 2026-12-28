@@ -19,10 +19,12 @@ logic lives here.
 """
 
 import uuid
+from collections.abc import Collection
 from typing import Any
 
-from sqlalchemy import exists, select
+from sqlalchemy import bindparam, exists, func, select, text
 from sqlalchemy import update as sa_update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -95,6 +97,23 @@ class AccountRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def list_owned_ids(self, account_ids: Collection[uuid.UUID], user_id: uuid.UUID) -> set[uuid.UUID]:
+        """Return those of the given ids that are accounts of the user."""
+        if not account_ids:
+            return set()
+        stmt = select(Account.id).where(Account.id.in_(account_ids), Account.user_id == user_id)
+        return set((await self._session.execute(stmt)).scalars().all())
+
+    async def list_ids_of_portfolio(self, portfolio_id: uuid.UUID, user_id: uuid.UUID) -> list[uuid.UUID]:
+        """Return the ids of all accounts of a portfolio, active or not, in a fixed order."""
+        stmt = select(Account.id).where(Account.portfolio_id == portfolio_id, Account.user_id == user_id).order_by(Account.id)
+        return list((await self._session.execute(stmt)).scalars().all())
+
+    async def get_owned(self, account_id: uuid.UUID, user_id: uuid.UUID) -> Account | None:
+        """Retrieve an owned account with its properties, whether or not it has a portfolio."""
+        stmt = select(Account).where(Account.id == account_id, Account.user_id == user_id).options(selectinload(Account.properties))
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
     async def get_by_id_with_properties(
         self,
         account_id: uuid.UUID,
@@ -110,15 +129,26 @@ class AccountRepository:
         user_id: uuid.UUID,
         portfolio_id: uuid.UUID | None,
     ) -> Account | None:
-        """Lock an owned account until transaction end and reload its properties."""
+        """Lock an owned account until transaction end and reload its properties.
+
+        Uses ``FOR NO KEY UPDATE``: callers still exclude each other, but rows
+        referencing the account (such as sync run records) can be inserted
+        concurrently. ``FOR UPDATE`` would deadlock two recorded manual syncs.
+        """
         stmt = select(Account).where(Account.id == account_id, Account.user_id == user_id)
         if portfolio_id is not None:
             stmt = stmt.where(Account.portfolio_id == portfolio_id)
-        result = await self._session.execute(stmt.with_for_update())
+        result = await self._session.execute(stmt.with_for_update(key_share=True))
         if result.scalar_one_or_none() is None:
             return None
         refreshed = await self._session.execute(stmt.options(selectinload(Account.properties)).execution_options(populate_existing=True))
         return refreshed.scalar_one_or_none()
+
+    async def try_lock_by_id(self, account_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        """Lock an owned account until transaction end, or return ``False`` at once if another transaction holds it."""
+        stmt = select(Account.id).where(Account.id == account_id, Account.user_id == user_id)
+        result = await self._session.execute(stmt.with_for_update(key_share=True, skip_locked=True))
+        return result.scalar_one_or_none() is not None
 
     async def list_by_user(
         self,
@@ -239,6 +269,23 @@ class AccountRepository:
         existing = await self._session.scalar(select(Account.settings).where(Account.id == account_id, Account.user_id == user_id))
         merged: dict[str, Any] = {**(existing or {}), **updates}
         stmt = sa_update(Account).where(Account.id == account_id, Account.user_id == user_id).values(settings=merged)
+        await self._session.execute(stmt)
+        await self._session.flush()
+
+    async def set_settings_key(
+        self,
+        account_id: uuid.UUID,
+        user_id: uuid.UUID,
+        key: str,
+        value: Any,
+    ) -> None:
+        """Atomically update a single key inside ``accounts.settings`` JSONB."""
+        stmt = (
+            sa_update(Account)
+            .where(Account.id == account_id, Account.user_id == user_id)
+            .values(settings=func.coalesce(Account.settings, text("'{}'::jsonb")).op("||")(bindparam("settings_patch", {key: value}, type_=JSONB)))
+            .execution_options(synchronize_session=False)
+        )
         await self._session.execute(stmt)
         await self._session.flush()
 

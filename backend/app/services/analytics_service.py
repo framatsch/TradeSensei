@@ -318,8 +318,12 @@ class AnalyticsService:
         portfolio_id: uuid.UUID,
         user_id: uuid.UUID,
         request: AnalyticsSummaryRequest,
+        refresh: bool = False,
     ) -> AnalyticsSummary:
-        """Return analytics summary from inline filter config or saved view."""
+        """Return analytics summary from inline filter config or saved view.
+
+        With ``refresh`` the figures are computed even if cached ones exist, which can miss an import of the last minutes.
+        """
         filter_config = await self._resolve_filter_config(
             portfolio_id=portfolio_id,
             user_id=user_id,
@@ -332,7 +336,7 @@ class AnalyticsService:
             user_id=user_id,
             filter_config=filter_payload,
         )
-        cached = await self._cache.get(cache_key)
+        cached = None if refresh else await self._cache.get(cache_key)
         if cached is not None:
             return AnalyticsSummary.model_validate_json(cached)
 

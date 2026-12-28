@@ -22,16 +22,24 @@ import asyncio
 import logging
 import re
 import xml.etree.ElementTree as ET
+from datetime import UTC, datetime
 
 import httpx
 
 from app.core.constants import (
     FLEX_API_VERSION,
     FLEX_BASE_URL,
+    FLEX_CONNECT_MAX_ATTEMPTS,
+    FLEX_CONNECT_RETRY_DELAY_SECONDS,
+    FLEX_CONNECT_TIMEOUT_SECONDS,
+    FLEX_ERROR_CODE_IN_PROGRESS,
+    FLEX_ERROR_CODE_RATE_LIMIT,
+    FLEX_MAX_PERIOD_DAYS,
+    FLEX_MIN_PERIOD_DAYS,
     FLEX_POLL_INTERVAL_SECONDS,
     FLEX_POLL_MAX_ATTEMPTS,
 )
-from app.core.exceptions import FlexAPIError, RateLimitError
+from app.core.exceptions import FlexAPIError, FlexConnectionError, RateLimitError
 
 logger = logging.getLogger(__name__)
 
@@ -111,10 +119,12 @@ class FlexImportService:
             Raw XML string of the Flex Query report.
 
         Raises:
+            FlexConnectionError: When IBKR cannot be reached.
             FlexAPIError: On any Flex API error.
-            RateLimitError: When IBKR rate-limits the request (error 1019).
+            RateLimitError: When IBKR rate-limits the request (error 1018).
         """
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
+        timeout = httpx.Timeout(self._timeout, connect=FLEX_CONNECT_TIMEOUT_SECONDS)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             reference_code = await self._send_request(client, query_id, from_date)
             return await self._poll_report(client, reference_code)
 
@@ -126,8 +136,9 @@ class FlexImportService:
     ) -> str:
         """Send the initial Flex Query generation request.
 
-        Makes exactly one attempt. IBKR's own guidance for a "please try
-        again shortly" response is to wait on the order of minutes before
+        Sends the request to IBKR at most once; only a failed connection
+        setup, where IBKR never received it, is repeated. IBKR's own guidance
+        for a "please try again shortly" response is to wait minutes before
         the next Flex Query generation for the same query, so this method
         deliberately does not retry in-process — a short, tight retry loop
         was observed to itself trip IBKR's stricter "Too many failed
@@ -148,19 +159,19 @@ class FlexImportService:
                 :func:`is_transient_send_request_error` on the message to
                 distinguish a temporary generation delay from a genuine
                 configuration problem.
-            RateLimitError: When IBKR responds with error code ``1019``.
+            RateLimitError: When IBKR responds with error code ``1018``.
         """
         base_params: dict[str, str] = {
             "t": self._token,
             "q": query_id,
             "v": FLEX_API_VERSION,
         }
-        url = f"{FLEX_BASE_URL}/FlexStatementService.SendRequest"
+        url = f"{FLEX_BASE_URL}/SendRequest"
         logger.info("Requesting Flex Query %s generation…", query_id)
 
         params = dict(base_params)
         if from_date:
-            params["period"] = from_date
+            params["p"] = str(_period_days_from_date(from_date))
         return await self._send_request_once(client=client, url=url, params=params)
 
     async def _send_request_once(
@@ -172,10 +183,10 @@ class FlexImportService:
         """Send one Flex SendRequest call and return the polling reference code."""
 
         try:
-            response = await client.get(url, params=params)
+            response = await _get_with_connect_retry(client, url, params)
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise FlexAPIError(f"HTTP error sending Flex request: {exc}") from exc
+            raise FlexAPIError(_format_http_error("sending Flex request", exc)) from None
 
         try:
             root = ET.fromstring(response.text)
@@ -186,7 +197,7 @@ class FlexImportService:
         if status_elem is None or status_elem.text != "Success":
             error_code = _text(root.find("ErrorCode"))
             error_msg = _text(root.find("ErrorMessage")) or "Unknown error"
-            if error_code and "1019" in error_code:
+            if error_code and FLEX_ERROR_CODE_RATE_LIMIT in error_code:
                 wait_seconds = _parse_wait_time(error_msg)
                 raise RateLimitError(error_msg, wait_seconds)
             raise FlexAPIError(f"Flex SendRequest failed: {error_msg}")
@@ -216,7 +227,7 @@ class FlexImportService:
         Raises:
             FlexAPIError: If the report fails or polling times out.
         """
-        url = f"{FLEX_BASE_URL}/FlexStatementService.GetStatement"
+        url = f"{FLEX_BASE_URL}/GetStatement"
         params = {
             "t": self._token,
             "q": reference_code,
@@ -232,10 +243,10 @@ class FlexImportService:
             )
 
             try:
-                response = await client.get(url, params=params)
+                response = await _get_with_connect_retry(client, url, params)
                 response.raise_for_status()
             except httpx.HTTPError as exc:
-                raise FlexAPIError(f"HTTP error polling Flex report: {exc}") from exc
+                raise FlexAPIError(_format_http_error("polling Flex report", exc)) from None
 
             try:
                 root = ET.fromstring(response.text)
@@ -252,9 +263,12 @@ class FlexImportService:
             code = _text(root.find("ErrorCode"))
             msg = _text(root.find("ErrorMessage")) or "Unknown"
 
-            if status == "Warn" and code and "1018" in code:
-                # 1018 = report still being generated, keep polling.
+            if code and FLEX_ERROR_CODE_IN_PROGRESS in code:
+                # 1019 = report still being generated, keep polling.
                 continue
+
+            if code and FLEX_ERROR_CODE_RATE_LIMIT in code:
+                raise RateLimitError(msg, _parse_wait_time(msg))
 
             raise FlexAPIError(f"Flex GetStatement error (status={status}): {msg}")
 
@@ -262,6 +276,68 @@ class FlexImportService:
 
 
 # ─── Module-level helpers ─────────────────────────────────────────────────────
+
+
+def _period_days_from_date(from_date: str) -> int:
+    """Convert a ``YYYYMMDD`` start date into a clamped day count for the Flex ``p`` parameter."""
+    try:
+        start_date = datetime.strptime(from_date, "%Y%m%d").replace(tzinfo=UTC).date()
+    except ValueError:
+        raise FlexAPIError("Invalid Flex start date format; expected YYYYMMDD.") from None
+    elapsed_days = (datetime.now(UTC).date() - start_date).days
+    return max(FLEX_MIN_PERIOD_DAYS, min(FLEX_MAX_PERIOD_DAYS, elapsed_days))
+
+
+async def _get_with_connect_retry(client: httpx.AsyncClient, url: str, params: dict[str, str]) -> httpx.Response:
+    """Send a GET request, repeating only failed connection attempts.
+
+    A connect error means IBKR never received the request, so repeating it
+    cannot count towards IBKR's failed-attempt lockout. Every other error,
+    including read timeouts, propagates after the first attempt.
+
+    Raises:
+        FlexConnectionError: When no connection could be established.
+    """
+    attempt = 1
+    while True:
+        try:
+            return await client.get(url, params=params)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            logger.warning(
+                "Connecting to the IBKR Flex API failed (attempt %d/%d): %s",
+                attempt,
+                FLEX_CONNECT_MAX_ATTEMPTS,
+                _describe_connect_error(exc),
+            )
+            if attempt >= FLEX_CONNECT_MAX_ATTEMPTS:
+                raise FlexConnectionError(f"IBKR could not be reached ({type(exc).__name__}). Please try again in a few minutes.") from None
+        await asyncio.sleep(FLEX_CONNECT_RETRY_DELAY_SECONDS)
+        attempt += 1
+
+
+def _describe_connect_error(exc: BaseException) -> str:
+    """Describe an error and its causes without exception messages, which could contain the token.
+
+    Only type names and the operating system's or TLS library's own error text are used.
+    """
+    parts: list[str] = []
+    current: BaseException | None = exc
+    while current is not None:
+        part = type(current).__name__
+        if isinstance(current, OSError) and current.errno is not None:
+            part += f" [errno {current.errno}: {current.strerror}]"
+        parts.append(part)
+        if isinstance(current, BaseExceptionGroup):
+            parts.extend(_describe_connect_error(inner) for inner in current.exceptions)
+        current = current.__cause__ or current.__context__
+    return " <- ".join(parts)
+
+
+def _format_http_error(action: str, exc: httpx.HTTPError) -> str:
+    """Format an httpx error without including request URLs or query parameters."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP error {action} (status {exc.response.status_code})."
+    return f"HTTP error {action} ({type(exc).__name__})."
 
 
 def _text(elem: ET.Element | None) -> str | None:

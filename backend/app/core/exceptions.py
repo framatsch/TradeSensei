@@ -219,8 +219,20 @@ class UnsupportedContentTypeError(ValueError):
     """Raised when an uploaded file has an unsupported content type."""
 
 
+class ImportAlreadyRunningError(Exception):
+    """Raised when an import is refused because the account is busy with another one."""
+
+
+class ImportNotPossibleError(Exception):
+    """Raised when an account cannot be imported automatically. The message states the reason."""
+
+
 class PersonalAccessTokenNotFoundError(Exception):
     """Raised when a personal access token is not found for the user."""
+
+
+class PersonalAccessTokenInactiveError(Exception):
+    """Raised when a revoked or expired personal access token is edited."""
 
 
 class Spec5NotDeployedError(Exception):
@@ -229,6 +241,10 @@ class Spec5NotDeployedError(Exception):
 
 class FlexAPIError(Exception):
     """Raised when the IBKR Flex Web Service API returns an error."""
+
+
+class FlexConnectionError(FlexAPIError):
+    """Raised when no connection to the IBKR Flex Web Service could be established."""
 
 
 class RateLimitError(FlexAPIError):
@@ -300,6 +316,10 @@ class TaxonomyNotFoundError(Exception):
 
 class TaxonomyValidationError(ValueError):
     """Raised when taxonomy validation or integrity checks fail."""
+
+
+class TaxonomyInUseError(TaxonomyValidationError):
+    """Raised when a scope is removed that assignments of the taxonomy still need."""
 
 
 class AnnotationDefinitionNotFoundError(Exception):

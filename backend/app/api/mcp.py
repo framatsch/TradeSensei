@@ -32,6 +32,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 
+from app.api.mcp_hints import ADDS, CHANGES, READ_ONLY
+from app.api.mcp_import_and_report import IMPORT_AND_REPORT_TOOLS
+from app.api.mcp_trade_editing import TRADE_EDITING_TOOLS
+from app.core.account_limit import limited_to_accounts
 from app.core.config import settings
 from app.core.constants import (
     EMOTION_MAX_LENGTH,
@@ -41,20 +45,23 @@ from app.core.constants import (
     NOTE_MAX_LENGTH,
 )
 from app.core.database import get_session
-from app.core.deps import get_current_user_from_pat
+from app.core.deps import get_valid_pat
 from app.core.exceptions import (
     AnnotationDefinitionNotFoundError,
     AnnotationDefinitionValidationError,
     NoteNotFoundError,
+    TaxonomyInUseError,
     TaxonomyNotFoundError,
     TaxonomyValidationError,
     TradeNotFoundError,
 )
+from app.core.token_permissions import PERMISSION_LABELS, TokenPermission
 from app.models.account import Account, AccountType
 from app.models.annotation_definition import AnnotationDefinition
 from app.models.checkin_annotation import CheckinAnnotation
 from app.models.checkin_taxonomy import CheckinTaxonomy
 from app.models.daily_checkin import DailyCheckin
+from app.models.pat import PersonalAccessToken
 from app.models.playbook import Playbook
 from app.models.playbook_taxonomy import PlaybookTaxonomy
 from app.models.portfolio import Portfolio
@@ -62,7 +69,6 @@ from app.models.taxonomy import Taxonomy
 from app.models.trade import AssetClass, Trade
 from app.models.trade_annotation import TradeAnnotation
 from app.models.trade_taxonomy import TradeTaxonomy
-from app.models.user import User
 from app.repositories._annotation_filter import apply_annotation_filters as _apply_annotation_filters
 from app.schemas.annotation_definition import AnnotationDefinitionCreate, AnnotationDefinitionUpdate
 from app.schemas.annotation_filter import AnnotationFilterItem
@@ -71,6 +77,7 @@ from app.schemas.taxonomy import TaxonomyCreate, TaxonomyUpdate
 from app.schemas.trade import TradeUpdate
 from app.services.annotation_definition_service import AnnotationDefinitionService
 from app.services.audit_service import AuditEventService, generate_request_id
+from app.services.broker_import_tool_service import BrokerImportToolService
 from app.services.note_service import NoteService
 from app.services.playbook_taxonomy_service import PlaybookTaxonomyService
 from app.services.storage_service import StorageService
@@ -84,16 +91,16 @@ logger = logging.getLogger(__name__)
 
 _KEEPALIVE_INTERVAL = 15
 
-# Maps session_id → (owner_user_id, message_queue). Storing the owner allows
-# mcp_messages to reject cross-user POSTs without a DB lookup.
+# Maps session_id → (token_id, message_queue). A stream only carries answers for
+# the token that opened it: another token may be allowed to see less.
 _ACTIVE_STREAMS: dict[str, tuple[uuid.UUID, asyncio.Queue[str]]] = {}
 
 
 async def _get_mcp_session_with_rls(
-    current_user: Annotated[User, Depends(get_current_user_from_pat)],
+    pat: Annotated[PersonalAccessToken, Depends(get_valid_pat)],
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> AsyncGenerator[tuple[User, AsyncSession]]:
-    uid = str(current_user.id)
+) -> AsyncGenerator[tuple[PersonalAccessToken, AsyncSession]]:
+    uid = str(pat.user_id)
     # asyncpg/psycopg do not support parameterised SET LOCAL statements, so an
     # f-string is the only option. `uid` is always a UUID (hex chars + dashes),
     # making SQL injection impossible here. Same pattern as get_session_with_rls
@@ -101,7 +108,7 @@ async def _get_mcp_session_with_rls(
     await session.execute(
         text(f"SET LOCAL app.current_user_id = '{uid}'")  # noqa: S608
     )
-    yield current_user, session
+    yield pat, session
 
 
 class AdvancedTradeSearchParams(BaseModel):
@@ -580,6 +587,11 @@ async def _handle_sync_trade_metadata(
                 )
                 await db.execute(insert_stmt)
 
+    if params.journal is not None or bool(params.taxonomy_ids) or bool(params.annotations):
+        await db.execute(
+            update(Trade).where(Trade.id.in_(owned_trade_ids), Trade.user_id == user_id).values(is_manually_edited=True),
+        )
+
     await db.flush()
 
     AuditEventService().create_audit_event(
@@ -849,11 +861,14 @@ async def _handle_list_portfolios(
     user_id: uuid.UUID,
     db: AsyncSession,
     arguments: dict[str, Any],
+    token: PersonalAccessToken,
 ) -> dict[str, Any]:
     del arguments
-    result = await db.execute(
-        select(Portfolio).where(Portfolio.user_id == user_id).order_by(Portfolio.name.asc()),
-    )
+    query = select(Portfolio).where(Portfolio.user_id == user_id).order_by(Portfolio.name.asc())
+    if token.account_ids is not None:
+        # Inactive accounts count: searches and reports include their trades.
+        query = query.where(Portfolio.id.in_(select(Account.portfolio_id).where(Account.user_id == user_id, Account.id.in_(token.account_ids))))
+    result = await db.execute(query)
     portfolios = result.scalars().all()
     return {
         "portfolios": [
@@ -877,10 +892,14 @@ async def _handle_list_accounts(
     user_id: uuid.UUID,
     db: AsyncSession,
     arguments: dict[str, Any],
+    token: PersonalAccessToken,
 ) -> dict[str, Any]:
     params = ListAccountsParams.model_validate(arguments)
+    may_import = TokenPermission.IMPORT_RUN in token.scopes
 
     query = select(Account).where(Account.user_id == user_id, Account.is_active.is_(True))
+    if may_import:
+        query = query.options(selectinload(Account.properties))
 
     if params.portfolio_id is not None:
         query = query.where(Account.portfolio_id == params.portfolio_id)
@@ -890,6 +909,7 @@ async def _handle_list_accounts(
     query = query.order_by(Account.name.asc())
     result = await db.execute(query)
     accounts = result.scalars().all()
+    import_states = await BrokerImportToolService(db).import_states(accounts, user_id) if may_import else {}
 
     return {
         "accounts": [
@@ -900,6 +920,7 @@ async def _handle_list_accounts(
                 "account_number_masked": _mask_account_number(a.account_number),
                 "currency": a.currency,
                 "portfolio_id": str(a.portfolio_id) if a.portfolio_id else None,
+                **import_states.get(a.id, {}),
             }
             for a in accounts
         ],
@@ -1160,6 +1181,9 @@ async def _handle_update_taxonomy(
             taxonomy = await service.archive(taxonomy_id=params.taxonomy_id, user_id=user_id)
         elif params.is_archived is False:
             taxonomy = await service.unarchive(taxonomy_id=params.taxonomy_id, user_id=user_id)
+    except TaxonomyInUseError as exc:
+        # The numbers cover all accounts, which a limited token must not learn.
+        raise ValueError("Cannot remove a scope that is currently in use") from exc
     except (TaxonomyNotFoundError, TaxonomyValidationError) as exc:
         raise ValueError(str(exc)) from exc
 
@@ -1875,6 +1899,7 @@ async def _handle_link_trade_playbook(
         new_playbook_id = params.playbook_id
 
     trade.playbook_id = new_playbook_id
+    trade.is_manually_edited = True
     await db.flush()
 
     AuditEventService().create_audit_event(
@@ -1902,21 +1927,26 @@ async def _handle_link_trade_playbook(
     }
 
 
+# "permission" is what a token needs for the tool, or None if every token may use it.
+# "needs_token" hands the token to the handler.
 _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
     "get_metadata_schema": {
         "description": "Return active taxonomies and annotation definitions for the authenticated user.",
         "inputSchema": {"type": "object", "properties": {}},
         "handler": _handle_get_metadata_schema,
-        "mutating": False,
+        "permission": None,
+        "annotations": READ_ONLY,
     },
     "list_portfolios": {
         "description": "List all portfolios for the authenticated user. Returns id, name, and base currency.",
         "inputSchema": {"type": "object", "properties": {}},
         "handler": _handle_list_portfolios,
-        "mutating": False,
+        "permission": None,
+        "annotations": READ_ONLY,
+        "needs_token": True,
     },
     "list_accounts": {
-        "description": "List non-archived accounts for the authenticated user. Optionally filter by portfolio_id or broker (manual, schwab, ibkr).",
+        "description": "List non-archived accounts for the authenticated user. Optionally filter by portfolio_id or broker.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1927,13 +1957,15 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
                 },
                 "broker": {
                     "type": "string",
-                    "enum": ["manual", "schwab", "ibkr"],
+                    "enum": [account_type.value for account_type in AccountType],
                     "description": "Filter accounts by broker type",
                 },
             },
         },
         "handler": _handle_list_accounts,
-        "mutating": False,
+        "permission": None,
+        "annotations": READ_ONLY,
+        "needs_token": True,
     },
     "create_taxonomy": {
         "description": "Create a taxonomy definition with name, scope, color, and optional metadata.",
@@ -1949,7 +1981,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["name", "scope", "color_hex"],
         },
         "handler": _handle_create_taxonomy,
-        "mutating": True,
+        "permission": TokenPermission.TAGS_WRITE,
+        "annotations": ADDS,
     },
     "update_taxonomy": {
         "description": "Update taxonomy metadata and optionally archive or unarchive it.",
@@ -1967,7 +2000,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["taxonomy_id"],
         },
         "handler": _handle_update_taxonomy,
-        "mutating": True,
+        "permission": TokenPermission.TAGS_WRITE,
+        "annotations": CHANGES,
     },
     "delete_taxonomy": {
         "description": "Archive a taxonomy definition when it has no active assignments.",
@@ -1979,7 +2013,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["taxonomy_id"],
         },
         "handler": _handle_delete_taxonomy,
-        "mutating": True,
+        "permission": TokenPermission.TAGS_WRITE,
+        "annotations": CHANGES,
     },
     "create_annotation_definition": {
         "description": "Create an annotation definition with type, scope, and optional metadata.",
@@ -1999,7 +2034,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["name", "type", "scope"],
         },
         "handler": _handle_create_annotation_definition,
-        "mutating": True,
+        "permission": TokenPermission.TAGS_WRITE,
+        "annotations": ADDS,
     },
     "update_annotation_definition": {
         "description": "Update annotation definition metadata and optionally archive or unarchive it.",
@@ -2021,7 +2057,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["annotation_definition_id"],
         },
         "handler": _handle_update_annotation_definition,
-        "mutating": True,
+        "permission": TokenPermission.TAGS_WRITE,
+        "annotations": CHANGES,
     },
     "delete_annotation_definition": {
         "description": "Archive an annotation definition when it has no active assignments.",
@@ -2033,7 +2070,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["annotation_definition_id"],
         },
         "handler": _handle_delete_annotation_definition,
-        "mutating": True,
+        "permission": TokenPermission.TAGS_WRITE,
+        "annotations": CHANGES,
     },
     "list_checkins": {
         "description": "List check-ins with optional date range, taxonomy, and annotation filters. Returns taxonomy and annotation assignments per check-in.",
@@ -2065,7 +2103,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             },
         },
         "handler": _handle_list_checkins,
-        "mutating": False,
+        "permission": TokenPermission.CHECKINS_READ,
+        "annotations": READ_ONLY,
     },
     "sync_checkin_metadata": {
         "description": "Bulk assign taxonomy tags and annotation values to a list of check-ins (upsert).",
@@ -2096,7 +2135,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["checkin_ids"],
         },
         "handler": _handle_sync_checkin_metadata,
-        "mutating": True,
+        "permission": TokenPermission.CHECKINS_WRITE,
+        "annotations": ADDS,
     },
     "search_trades_advanced": {
         "description": "Search user trades with date, symbol, metadata, and portfolio filters.",
@@ -2154,7 +2194,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             },
         },
         "handler": _handle_search_trades_advanced,
-        "mutating": False,
+        "permission": TokenPermission.TRADES_READ,
+        "annotations": READ_ONLY,
     },
     "sync_trade_metadata": {
         "description": "Bulk set journal text, taxonomy tags, and annotation values on trades (merges with existing assignments).",
@@ -2196,7 +2237,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_ids"],
         },
         "handler": _handle_sync_trade_metadata,
-        "mutating": True,
+        "permission": TokenPermission.TRADES_DOCUMENT,
+        "annotations": CHANGES,
     },
     "sync_playbook_metadata": {
         "description": "Bulk assign taxonomy tags to a playbook (additive, idempotent; does not remove existing assignments).",
@@ -2212,13 +2254,15 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["playbook_id", "taxonomy_ids"],
         },
         "handler": _handle_sync_playbook_metadata,
-        "mutating": True,
+        "permission": TokenPermission.PLAYBOOKS_WRITE,
+        "annotations": ADDS,
     },
     "list_strategy_playbooks": {
         "description": "List all strategy playbooks including assigned taxonomy tags.",
         "inputSchema": {"type": "object", "properties": {}},
         "handler": _handle_list_strategy_playbooks,
-        "mutating": False,
+        "permission": TokenPermission.PLAYBOOKS_READ,
+        "annotations": READ_ONLY,
     },
     "get_strategy_playbook": {
         "description": "Get detailed information about a specific strategy playbook including markdown description and assigned taxonomy tags.",
@@ -2230,7 +2274,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["playbook_id"],
         },
         "handler": _handle_get_strategy_playbook,
-        "mutating": False,
+        "permission": TokenPermission.PLAYBOOKS_READ,
+        "annotations": READ_ONLY,
     },
     "create_strategy_playbook": {
         "description": "Create an active playbook with optional markdown description.",
@@ -2244,7 +2289,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["name"],
         },
         "handler": _handle_create_strategy_playbook,
-        "mutating": True,
+        "permission": TokenPermission.PLAYBOOKS_WRITE,
+        "annotations": ADDS,
     },
     "update_strategy_playbook": {
         "description": "Update an existing playbook's metadata and optionally assign taxonomy tags additively.",
@@ -2264,7 +2310,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["playbook_id"],
         },
         "handler": _handle_update_strategy_playbook,
-        "mutating": True,
+        "permission": TokenPermission.PLAYBOOKS_WRITE,
+        "annotations": CHANGES,
     },
     "get_trade": {
         "description": (
@@ -2279,7 +2326,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_id"],
         },
         "handler": _handle_get_trade,
-        "mutating": False,
+        "permission": TokenPermission.TRADES_READ,
+        "annotations": READ_ONLY,
     },
     "get_checkin": {
         "description": (
@@ -2294,7 +2342,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["checkin_id"],
         },
         "handler": _handle_get_checkin,
-        "mutating": False,
+        "permission": TokenPermission.CHECKINS_READ,
+        "annotations": READ_ONLY,
     },
     "get_taxonomy": {
         "description": "Load a single taxonomy definition by ID.",
@@ -2306,7 +2355,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["taxonomy_id"],
         },
         "handler": _handle_get_taxonomy,
-        "mutating": False,
+        "permission": None,
+        "annotations": READ_ONLY,
     },
     "get_annotation_definition": {
         "description": "Load a single annotation definition by ID.",
@@ -2318,7 +2368,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["annotation_definition_id"],
         },
         "handler": _handle_get_annotation_definition,
-        "mutating": False,
+        "permission": None,
+        "annotations": READ_ONLY,
     },
     "add_trade_note": {
         "description": "Append a new timestamped quick note (with optional emotion label) to an owned trade.",
@@ -2332,7 +2383,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_id", "content"],
         },
         "handler": _handle_add_trade_note,
-        "mutating": True,
+        "permission": TokenPermission.TRADES_DOCUMENT,
+        "annotations": ADDS,
     },
     "update_trade_note": {
         "description": "Edit an existing quick note's content and/or emotion label.",
@@ -2347,7 +2399,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_id", "note_id"],
         },
         "handler": _handle_update_trade_note,
-        "mutating": True,
+        "permission": TokenPermission.TRADES_DOCUMENT,
+        "annotations": CHANGES,
     },
     "delete_trade_note": {
         "description": "Delete an existing quick note from an owned trade.",
@@ -2360,7 +2413,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_id", "note_id"],
         },
         "handler": _handle_delete_trade_note,
-        "mutating": True,
+        "permission": TokenPermission.TRADES_DOCUMENT,
+        "annotations": CHANGES,
     },
     "update_trade_journal": {
         "description": "Set (replace) or append to the main journal notes field of a single owned trade.",
@@ -2374,7 +2428,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_id", "text"],
         },
         "handler": _handle_update_trade_journal,
-        "mutating": True,
+        "permission": TokenPermission.TRADES_DOCUMENT,
+        "annotations": CHANGES,
     },
     "get_trade_attachments": {
         "description": (
@@ -2390,7 +2445,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_id"],
         },
         "handler": _handle_get_trade_attachments,
-        "mutating": False,
+        "permission": TokenPermission.TRADES_READ,
+        "annotations": READ_ONLY,
     },
     "get_playbook_attachments": {
         "description": (
@@ -2406,7 +2462,8 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["playbook_id"],
         },
         "handler": _handle_get_playbook_attachments,
-        "mutating": False,
+        "permission": TokenPermission.PLAYBOOKS_READ,
+        "annotations": READ_ONLY,
     },
     "link_trade_playbook": {
         "description": "Set or clear the linked playbook of an owned trade. Pass playbook_id to set (must also be owned), or clear:true to remove the link.",
@@ -2420,20 +2477,28 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
             "required": ["trade_id"],
         },
         "handler": _handle_link_trade_playbook,
-        "mutating": True,
+        "permission": TokenPermission.TRADES_DOCUMENT,
+        "annotations": ADDS,
     },
+    **TRADE_EDITING_TOOLS,
+    **IMPORT_AND_REPORT_TOOLS,
 }
 
 
 def _sse_event_stream(
     request: Request,
     session_id: str | None,
-    user_id: str,
+    token_id: uuid.UUID,
 ) -> StreamingResponse:
     if session_id and not re.match(r"^[A-Za-z0-9_-]{1,64}$", session_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid session_id format.",
+        )
+    if session_id in _ACTIVE_STREAMS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session_id: it is already in use.",
         )
 
     # In MCP SSE, the server controls the session_id if not provided
@@ -2444,7 +2509,7 @@ def _sse_event_stream(
 
     # Create a message queue for this session
     queue: asyncio.Queue[str] = asyncio.Queue()
-    _ACTIVE_STREAMS[session_id] = (uuid.UUID(user_id), queue)
+    _ACTIVE_STREAMS[session_id] = (token_id, queue)
 
     headers = {
         "Cache-Control": "no-cache",
@@ -2483,12 +2548,17 @@ def _sse_event_stream(
     )
 
 
+def _may_use(pat: PersonalAccessToken, tool: dict[str, Any]) -> bool:
+    return tool["permission"] is None or tool["permission"] in pat.scopes
+
+
 async def _dispatch_jsonrpc(
     payload: dict[str, Any],
-    user_id: uuid.UUID,
+    pat: PersonalAccessToken,
     db: AsyncSession,
 ) -> dict[str, Any]:
     """Shared JSON-RPC dispatch logic for both legacy and Streamable HTTP transports."""
+    user_id = pat.user_id
     if payload.get("jsonrpc") != "2.0":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2531,8 +2601,10 @@ async def _dispatch_jsonrpc(
                 "name": name,
                 "description": tool["description"],
                 "inputSchema": tool["inputSchema"],
+                "annotations": tool["annotations"],
             }
             for name, tool in _TOOL_REGISTRY.items()
+            if _may_use(pat, tool)
         ]
         return {
             "jsonrpc": "2.0",
@@ -2572,13 +2644,26 @@ async def _dispatch_jsonrpc(
                 "id": message_id,
                 "error": _tool_error(-32601, f"Unknown tool: {tool_name}"),
             }
+        if not _may_use(pat, tool):
+            permission: TokenPermission = tool["permission"]
+            return {
+                "jsonrpc": "2.0",
+                "id": message_id,
+                "error": _tool_error(
+                    -32602,
+                    f'This token lacks the permission "{PERMISSION_LABELS[permission]}" ({permission}). '
+                    "The user can add it to this token in TradeSensei under Settings, API & Tokens.",
+                ),
+            }
 
         try:
-            raw_result: dict[str, Any] = await tool["handler"](
-                user_id=user_id,
-                db=db,
-                arguments=arguments,
-            )
+            with limited_to_accounts(db, pat.account_ids):
+                raw_result: dict[str, Any] = await tool["handler"](
+                    user_id=user_id,
+                    db=db,
+                    arguments=arguments,
+                    **({"token": pat} if tool.get("needs_token") else {}),
+                )
             # MCP spec requires tools/call result to have a "content" array.
             # Handlers may opt into returning non-text blocks (e.g. images) by
             # returning {"_mcp_content": [...]}; those blocks are used verbatim.
@@ -2633,7 +2718,7 @@ async def _dispatch_jsonrpc(
 )
 async def mcp_streamable(
     request: Request,
-    mcp_context: Annotated[tuple[User, AsyncSession], Depends(_get_mcp_session_with_rls)],
+    mcp_context: Annotated[tuple[PersonalAccessToken, AsyncSession], Depends(_get_mcp_session_with_rls)],
 ) -> JSONResponse | StreamingResponse:
     """Handle MCP Streamable HTTP transport (POST /mcp).
 
@@ -2650,11 +2735,11 @@ async def mcp_streamable(
             status_code=400,
         )
 
-    current_user, db = mcp_context
+    pat, db = mcp_context
 
     result = await _dispatch_jsonrpc(
         payload=payload,
-        user_id=current_user.id,
+        pat=pat,
         db=db,
     )
 
@@ -2690,13 +2775,13 @@ async def mcp_streamable(
 )
 async def mcp_sse(
     request: Request,
-    current_user: Annotated[User, Depends(get_current_user_from_pat)],
+    pat: Annotated[PersonalAccessToken, Depends(get_valid_pat)],
     session_id: str | None = Query(default=None, description="MCP session identifier"),
 ) -> StreamingResponse:
     return _sse_event_stream(
         request=request,
         session_id=session_id,
-        user_id=str(current_user.id),
+        token_id=pat.id,
     )
 
 
@@ -2707,7 +2792,7 @@ async def mcp_sse(
 )
 async def mcp_messages(
     payload: dict[str, Any],
-    mcp_context: Annotated[tuple[User, AsyncSession], Depends(_get_mcp_session_with_rls)],
+    mcp_context: Annotated[tuple[PersonalAccessToken, AsyncSession], Depends(_get_mcp_session_with_rls)],
     session_id: str | None = Query(default=None, description="MCP session identifier"),
 ) -> Response:
     if not session_id or session_id not in _ACTIVE_STREAMS:
@@ -2716,18 +2801,18 @@ async def mcp_messages(
             detail="Invalid or missing session_id. The SSE stream must be opened first.",
         )
 
-    current_user, db = mcp_context
+    pat, db = mcp_context
 
-    stream_owner, queue = _ACTIVE_STREAMS[session_id]
-    if stream_owner != current_user.id:
+    stream_token_id, queue = _ACTIVE_STREAMS[session_id]
+    if stream_token_id != pat.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Session belongs to a different user.",
+            detail="Session belongs to a different token.",
         )
 
     result = await _dispatch_jsonrpc(
         payload=payload,
-        user_id=current_user.id,
+        pat=pat,
         db=db,
     )
 

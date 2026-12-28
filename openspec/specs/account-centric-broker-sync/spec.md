@@ -2,9 +2,7 @@
 
 ## Purpose
 Define expected behavior for account-scoped broker API sync (IBKR and Schwab) and Schwab account resolution.
-
 ## Requirements
-
 ### Requirement: Execute API Sync per Account
 
 The system MUST support initiating trade synchronization targeting a specific `account_id` utilizing the account's specific decrypted properties. Both broker syncs SHALL fetch their payload from the broker API and import it through `ImportService.import_trades()` and the shared raw-transaction FIFO pipeline — the same path as file upload — rather than through any broker-specific parsing or persistence implementation.
@@ -101,3 +99,32 @@ For `SNAPTRADE` accounts, `POST /api/v1/broker/sync/{account_id}` SHALL resolve 
 #### Scenario: Syncing a SnapTrade account without credentials
 - **WHEN** the `SNAPTRADE` account has no stored `snaptrade_client_id` or `snaptrade_consumer_key` property
 - **THEN** the system SHALL return HTTP 400 indicating missing configuration
+
+### Requirement: One import per account at a time
+The system SHALL NOT write two imports for the same account at the same time, regardless of trigger or backend worker. A later import SHALL wait for the running one.
+
+#### Scenario: Manual and scheduled sync together
+- **WHEN** both start for the same account at the same time
+- **THEN** they SHALL import one after the other and create no duplicates
+
+### Requirement: IBKR sync requests the needed number of days
+The IBKR sync SHALL request the report as a number of past days, at most 365, and SHALL NOT send a date as the period.
+
+#### Scenario: Seven-day lookback
+- **WHEN** a sync for the last 7 days runs
+- **THEN** the Flex request SHALL ask for 7 days
+
+### Requirement: IBKR polling waits for a report in progress
+The IBKR sync SHALL keep polling while IBKR reports code 1019 and SHALL stay within 10 requests per minute.
+
+#### Scenario: Report in progress
+- **WHEN** the first poll returns 1019 and the second returns the report
+- **THEN** the sync SHALL import the report
+
+### Requirement: Sync errors contain no credentials
+Errors, logs, stored runs and API responses of a sync SHALL NOT contain tokens, keys or URLs with credentials.
+
+#### Scenario: HTTP error from IBKR
+- **WHEN** IBKR answers with HTTP 403
+- **THEN** the error SHALL name the status code and SHALL NOT contain the Flex token
+

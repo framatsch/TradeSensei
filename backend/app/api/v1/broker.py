@@ -78,7 +78,7 @@ def _get_service(
     Returns:
         A :class:`BrokerService` bound to the current session.
     """
-    return BrokerService(session)
+    return BrokerService(session, record_manual_runs=True)
 
 
 def _get_service_public(
