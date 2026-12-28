@@ -94,7 +94,7 @@ These were found in real code reviews. Each one is a bug or architecture violati
 
   ```python
   # Correct
-  def _get_service(session: Annotated[AsyncSession, Depends(get_session)]) -> TradeService:
+  def _get_service(session: Annotated[AsyncSession, Depends(get_session_with_rls)]) -> TradeService:
       return TradeService(session)
 
   @router.get("/")
@@ -103,10 +103,13 @@ These were found in real code reviews. Each one is a bug or architecture violati
 
   # Wrong — never do this
   @router.get("/")
-  async def list(session: Annotated[AsyncSession, Depends(get_session)]) -> ...:
+  async def list(session: Annotated[AsyncSession, Depends(get_session_with_rls)]) -> ...:
       service = TradeService(session)   # ← violation
   ```
 
+- **Never use a plain `Depends(get_session)`.** It commits only after the response was
+  sent, so the client's next request can miss the saved data. Use `get_session_with_rls`,
+  or `SessionDep` (`app.core.database`) on public routes.
 - **Never inject a raw `AsyncSession` into a route handler and forward it to a service.**
   The session lifecycle is managed by `get_session`. The handler gets a service instance,
   not a session.

@@ -457,7 +457,7 @@ Raise domain exceptions from `core/exceptions.py` (never HTTP exceptions).
 
 Register the router in `app/api/v1/router.py`. Use the correct HTTP methods
 and status codes (201 for create, 204 for delete). Inject `AsyncSession` via
-`Depends(get_session)`.
+`Depends(get_session_with_rls)`, or `SessionDep` on public routes.
 
 **6. Tests**
 

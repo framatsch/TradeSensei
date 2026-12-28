@@ -80,13 +80,6 @@ export const tradeMobileTest = base.extend<{ tradeMobile: TradeMobileFixture }>(
           stop_loss: '178.00', take_profit: '195.00',
           opened_at: '2026-10-24T09:41:00Z', journal: 'Original journal entry.',
         })).data.id;
-        // Session teardown may commit after the create response under parallel load.
-        await expect.poll(async () => {
-          const visible = await request.get(`${API_URL}/api/v1/portfolios/${portfolioId}/trades/${id}`, {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          return visible.status();
-        }, { intervals: [100, 200, 500], timeout: 5000 }).toBe(200);
         await api(`/portfolios/${portfolioId}/trades/${id}/executions`, {
           direction: 'SHORT', quantity: '100', price: exitPrice, commission: '1.00',
           executed_at: '2026-10-25T15:12:00Z',

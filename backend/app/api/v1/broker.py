@@ -29,7 +29,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_session
+from app.core.database import SessionDep
 from app.core.deps import get_current_user, get_session_with_rls
 from app.core.exceptions import (
     AccountNotFoundError,
@@ -82,7 +82,7 @@ def _get_service(
 
 
 def _get_service_public(
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: SessionDep,
 ) -> BrokerService:
     """Service dependency for unauthenticated endpoints."""
     return BrokerService(session)

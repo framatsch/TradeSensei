@@ -29,10 +29,9 @@ from typing import Annotated, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_session
+from app.core.database import SessionDep
 from app.core.deps import get_current_user
 from app.models.user import User
 from app.schemas.market_data import OHLCResponse
@@ -43,7 +42,7 @@ router = APIRouter(prefix="/market-data", tags=["market-data"])
 
 
 def _get_service(
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: SessionDep,
 ) -> MarketDataService:
     """FastAPI dependency that constructs a :class:`MarketDataService`."""
     return MarketDataService(session)
