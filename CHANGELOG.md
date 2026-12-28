@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- [frontend] Trade form, Advanced Mode: quantity, average entry price, commission and open/close dates are recalculated while you type leg values. Before, they could stay at the values of the empty leg.
+
 ## [1.26.1] - 2026-12-20
 
 ### Fixed

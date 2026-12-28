@@ -187,6 +187,9 @@ export function TradeForm({ trade, onSuccess, onCancel }: Props) {
   
   const isAdvancedMode = formValues.isAdvancedMode;
   const executions = watchedExecutions || formValues.executions;
+  // react-hook-form can keep the same array reference while a leg field changes,
+  // so the sync effect below compares the leg values instead of the reference.
+  const executionsKey = JSON.stringify(executions ?? []);
   const tradeDirection = formValues.direction;
   const isCombo = formValues.is_combo === true;
   const openedAt = formValues.opened_at;
@@ -201,8 +204,9 @@ export function TradeForm({ trade, onSuccess, onCancel }: Props) {
 
   // Sync executions with main fields when in advanced mode
   useEffect(() => {
-    console.log("Executions array:", JSON.stringify(executions));
-    if (isAdvancedMode && executions && executions.length > 0) {
+    console.log("Executions array:", executionsKey);
+    const executions: NonNullable<FormValues["executions"]> = JSON.parse(executionsKey);
+    if (isAdvancedMode && executions.length > 0) {
       // Find the first execution with a valid direction
       const firstExecutionWithDirection = executions.find(leg => leg && leg.direction);
       
@@ -278,7 +282,7 @@ export function TradeForm({ trade, onSuccess, onCancel }: Props) {
         // We could calculate exit price here, but let's keep it simple for now
       }
     }
-  }, [isAdvancedMode, executions, setValue]);
+  }, [isAdvancedMode, executionsKey, setValue]);
 
   const createMutation = useCreateTrade();
   const updateMutation = useUpdateTrade(trade?.id ?? "");
