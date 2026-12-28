@@ -61,7 +61,8 @@ test.describe('Playbook Strategy Hub', () => {
     expect(manifestRes.ok()).toBeTruthy();
     const manifestJson = await manifestRes.json();
     expect(manifestJson.display).toBe('standalone');
-    expect(manifestJson.start_url).toBe('/dashboard');
+    // The root page resolves the user's configured home_route
+    expect(manifestJson.start_url).toBe('/');
   });
 
   test('TC-081 create a new playbook, edit it, and save', async ({ page }) => {
@@ -97,7 +98,7 @@ test.describe('Playbook Strategy Hub', () => {
     // 8. Go back and check it's in the list
     await page.getByRole('button', { name: 'Back to playbooks' }).click();
     await page.waitForURL('/dashboard/library/playbooks');
-    await expect(page.getByText(playbookName)).toBeVisible();
+    await expect(page.getByRole('cell', { name: playbookName, exact: true })).toBeVisible();
   });
 
   test('TC-082 delete a playbook', async ({ page }) => {

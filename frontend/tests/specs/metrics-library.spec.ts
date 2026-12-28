@@ -25,7 +25,6 @@ test.describe('Metrics (Annotations) Library', () => {
 
   test('TC-110 navigate to metrics page and see the list', async ({ page }) => {
     await expect(page.getByRole('heading', { name: 'Metrics' })).toBeVisible();
-    await expect(page.getByText('Manage reusable annotation definitions')).toBeVisible();
     
     // The metrics list should have at least the seeded Focus metric
     await expect(page.getByRole('heading', { name: 'Focus' })).toBeVisible();

@@ -112,7 +112,7 @@ test.describe('Register', () => {
 
   test('TC-010 shows registration form with all elements', async ({ page }) => {
     await expect(page).toHaveTitle(/Trade Sensei/);
-    await expect(page.getByRole('heading', { name: 'Trade Sensei' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
     await expect(page.getByLabel('Username')).toBeVisible();
     await expect(page.getByLabel('Email')).toBeVisible();
     await expect(page.getByLabel('Password', { exact: true })).toBeVisible();

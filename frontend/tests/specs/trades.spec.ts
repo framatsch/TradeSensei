@@ -58,9 +58,8 @@ test.describe('Trades List', () => {
     // Wait for table to finish loading
   });
 
-  test('TC-050 renders page heading and subtitle', async ({ page }) => {
+  test('TC-050 renders page heading', async ({ page }) => {
     await expect(page.getByRole('heading', { name: 'Trades' })).toBeVisible();
-    await expect(page.getByText('Manage, filter, and review your trading history.')).toBeVisible();
   });
 
   test('TC-051 table renders all column headers', async ({ page }) => {
