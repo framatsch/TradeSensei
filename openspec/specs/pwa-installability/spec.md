@@ -10,7 +10,7 @@ The frontend application SHALL expose a valid Web App Manifest at `/manifest.web
 - `name`: `"Trade Sensei"`
 - `short_name`: `"Trade Sensei"`
 - `description`: `"Advanced statistical analysis and journaling for your trades"`
-- `start_url`: `"/dashboard"`
+- `start_url`: `"/"`, so the root page opens the user's configured `home_route`
 - `scope`: `"/"`
 - `display`: `"standalone"`
 - `background_color`: `"#0a0a14"`
@@ -22,7 +22,7 @@ The frontend application SHALL expose a valid Web App Manifest at `/manifest.web
 
 #### Scenario: Browser fetches the Web App Manifest
 - **WHEN** a browser or PWA audit tool requests `/manifest.webmanifest`
-- **THEN** the response has status 200 and JSON content containing `display: "standalone"`, `start_url: "/dashboard"`, and the `192x192`, `512x512`, and `maskable` icon entries
+- **THEN** the response has status 200 and JSON content containing `display: "standalone"`, `start_url: "/"`, and the `192x192`, `512x512`, and `maskable` icon entries
 
 #### Scenario: PWA icon assets exist and are served as PNGs
 - **WHEN** a client requests `/icons/icon-192x192.png`, `/icons/icon-512x512.png`, `/icons/icon-maskable-512x512.png`, or `/apple-touch-icon.png`
