@@ -30,11 +30,10 @@ from authlib.integrations.starlette_client import (  # type: ignore[import-untyp
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.constants import REFRESH_TOKEN_EXPIRE_DAYS
-from app.core.database import get_session
+from app.core.database import SessionDep
 from app.core.deps import get_current_user
 from app.core.email import send_password_reset_email
 from app.core.exceptions import (
@@ -91,7 +90,7 @@ if settings.oidc_enabled and settings.oidc_configuration_url:
 
 
 def _get_service(
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: SessionDep,
 ) -> AuthService:
     """FastAPI dependency that constructs an :class:`AuthService`.
 
@@ -556,7 +555,7 @@ _FORGOT_PASSWORD_RESPONSE = "If an account with that email exists, a reset link 
 async def forgot_password(
     payload: ForgotPasswordRequest,
     service: Annotated[AuthService, Depends(_get_service)],
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: SessionDep,
 ) -> dict[str, str]:
     """Trigger a password-reset email for the given address.
 
@@ -603,7 +602,7 @@ async def forgot_password(
 async def reset_password(
     payload: ResetPasswordRequest,
     service: Annotated[AuthService, Depends(_get_service)],
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: SessionDep,
 ) -> dict[str, str]:
     """Set a new password using a valid password-reset token.
 

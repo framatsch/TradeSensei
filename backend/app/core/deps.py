@@ -23,7 +23,6 @@ The :func:`get_session_with_rls` dependency builds on top of
 automatically for the authenticated user.
 """
 
-from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -36,7 +35,7 @@ from fastapi.security import (
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_session
+from app.core.database import SessionDep
 from app.core.exceptions import InvalidTokenError
 from app.core.security import decode_token, hash_pat
 from app.models.pat import PersonalAccessToken
@@ -53,7 +52,7 @@ pat_bearer_scheme = HTTPBearer(auto_error=False)
 
 async def get_current_user(
     token: Annotated[str, Depends(oauth2_scheme)],
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: SessionDep,
 ) -> User:
     """Decode the Bearer JWT and return the authenticated user.
 
@@ -93,9 +92,9 @@ async def get_current_user(
 
 async def get_session_with_rls(
     current_user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> AsyncGenerator[AsyncSession]:
-    """Yield a session with PostgreSQL RLS context set for the current user.
+    session: SessionDep,
+) -> AsyncSession:
+    """Return a session with PostgreSQL RLS context set for the current user.
 
     Executes ``SET LOCAL app.current_user_id = :uid`` within the current
     transaction so that all RLS policies keyed on
@@ -114,7 +113,7 @@ async def get_session_with_rls(
         current_user: The authenticated user (validated by Bearer token).
         session: The active database session from :func:`get_session`.
 
-    Yields:
+    Returns:
         The same :class:`AsyncSession` after setting the RLS context variable.
     """
     # asyncpg does not support parameterised SET statements; the UUID is safe
@@ -123,7 +122,7 @@ async def get_session_with_rls(
     await session.execute(
         text(f"SET LOCAL app.current_user_id = '{uid}'")  # noqa: S608
     )
-    yield session
+    return session
 
 
 async def _authenticate_pat(
@@ -189,7 +188,7 @@ async def get_valid_pat(
         HTTPAuthorizationCredentials | None,
         Depends(pat_bearer_scheme),
     ],
-    session: Annotated[AsyncSession, Depends(get_session)],
+    session: SessionDep,
 ) -> PersonalAccessToken:
     """Authenticate a personal access token and return it, for callers that check its permissions."""
     return await _authenticate_pat(request, credentials, session)

@@ -14,7 +14,9 @@
 """Async SQLAlchemy engine, session factory, and FastAPI dependency."""
 
 from collections.abc import AsyncGenerator
+from typing import Annotated
 
+from fastapi import Depends
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -75,3 +77,13 @@ async def get_session() -> AsyncGenerator[AsyncSession]:
             raise
         finally:
             await session.close()
+
+
+SessionDep = Annotated[AsyncSession, Depends(get_session, scope="function")]
+"""Request session that is committed before the response is sent.
+
+FastAPI's default scope runs the commit only after the client has the response,
+so a follow-up request could miss the data that was just saved. Always inject
+the session through this alias: a plain ``Depends(get_session)`` would commit
+late and open a second session next to this one.
+"""

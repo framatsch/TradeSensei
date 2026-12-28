@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- [frontend] Trade form, Advanced Mode: quantity, average entry price, commission and open/close dates are recalculated while you type leg values. Before, they could stay at the values of the empty leg.
+- [backend] Changes are saved before the API answers. Before, the commit ran after the response, so a request sent right afterwards could miss the new data: a new metric or tag was missing from its list, or the login right after registration failed.
+
 ## [1.29.1] - 2026-12-26
 
 ### Added

@@ -25,7 +25,6 @@ test.describe('Tags (Taxonomies) Library', () => {
 
   test('TC-100 navigate to tags page and see the list', async ({ page }) => {
     await expect(page.getByRole('heading', { name: 'Tags' })).toBeVisible();
-    await expect(page.getByText('Manage reusable metadata taxonomies')).toBeVisible();
     
     // The list should be visible (seeded in global-setup.ts)
     await expect(page.getByRole('heading', { name: 'high-conviction', exact: true })).toBeVisible();

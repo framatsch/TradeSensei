@@ -100,4 +100,21 @@ describe("TradeForm", () => {
       expect(screen.getByText(/At least one execution leg is required in Advanced Mode/)).toBeInTheDocument();
     });
   });
+
+  it("recalculates quantity and average entry price while leg values are typed", async () => {
+    render(<TradeForm />);
+
+    fireEvent.click(document.querySelector('input[name="isAdvancedMode"]') as HTMLInputElement);
+    fireEvent.click(screen.getByText(/Add Leg/i));
+
+    const field = (name: string) =>
+      document.querySelector(`[name="${name}"]`) as HTMLInputElement;
+    await waitFor(() => expect(field("executions.0.quantity")).toBeInTheDocument());
+
+    fireEvent.change(field("executions.0.quantity"), { target: { value: "10" } });
+    fireEvent.change(field("executions.0.price"), { target: { value: "100" } });
+
+    await waitFor(() => expect(field("quantity")).toHaveValue(10));
+    expect(field("entry_price")).toHaveValue(100);
+  });
 });

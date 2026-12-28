@@ -44,7 +44,7 @@ from app.core.constants import (
     MCP_ATTACHMENT_MAX_ITEMS,
     NOTE_MAX_LENGTH,
 )
-from app.core.database import get_session
+from app.core.database import SessionDep
 from app.core.deps import get_valid_pat
 from app.core.exceptions import (
     AnnotationDefinitionNotFoundError,
@@ -98,8 +98,8 @@ _ACTIVE_STREAMS: dict[str, tuple[uuid.UUID, asyncio.Queue[str]]] = {}
 
 async def _get_mcp_session_with_rls(
     pat: Annotated[PersonalAccessToken, Depends(get_valid_pat)],
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> AsyncGenerator[tuple[PersonalAccessToken, AsyncSession]]:
+    session: SessionDep,
+) -> tuple[PersonalAccessToken, AsyncSession]:
     uid = str(pat.user_id)
     # asyncpg/psycopg do not support parameterised SET LOCAL statements, so an
     # f-string is the only option. `uid` is always a UUID (hex chars + dashes),
@@ -108,7 +108,7 @@ async def _get_mcp_session_with_rls(
     await session.execute(
         text(f"SET LOCAL app.current_user_id = '{uid}'")  # noqa: S608
     )
-    yield pat, session
+    return pat, session
 
 
 class AdvancedTradeSearchParams(BaseModel):
