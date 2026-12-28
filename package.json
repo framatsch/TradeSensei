@@ -28,7 +28,8 @@
   "homepage": "https://github.com/framatsch/OpenTradeJournal#readme",
   "devDependencies": {
     "@playwright/test": "^1.66.1",
-    "@types/node": "^25.5.0"
+    "@types/node": "^25.5.0",
+    "zod": "^4.6.7"
   },
   "dependencies": {
     "react-markdown": "^10.1.0"
