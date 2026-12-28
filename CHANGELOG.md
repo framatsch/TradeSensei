@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.29.2] - 2026-12-28
+
 ### Fixed
 - [frontend] Trade form, Advanced Mode: quantity, average entry price, commission and open/close dates are recalculated while you type leg values. Before, they could stay at the values of the empty leg.
 - [backend] Changes are saved before the API answers. Before, the commit ran after the response, so a request sent right afterwards could miss the new data: a new metric or tag was missing from its list, or the login right after registration failed.
@@ -1040,7 +1042,8 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.29.1...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.29.2...HEAD
+[1.29.2]: https://github.com/framatsch/TradeSensei/compare/v1.29.1...v1.29.2
 [1.29.1]: https://github.com/framatsch/TradeSensei/compare/v1.29.0...v1.29.1
 [1.29.0]: https://github.com/framatsch/TradeSensei/compare/v1.28.1...v1.29.0
 [1.28.1]: https://github.com/framatsch/TradeSensei/compare/v1.28.0...v1.28.1
