@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.30.0] - 2026-12-30
+
 ### Changed
 - [backend] The MCP tool `edit_trade_leg` no longer accepts `pnl`: the P&L of every trade is computed from its prices. `close_trade` now also accepts closing trades without a broker P&L, such as an expiry or an exercise.
 
@@ -1052,7 +1054,8 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.29.2...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.30.0...HEAD
+[1.30.0]: https://github.com/framatsch/TradeSensei/compare/v1.29.2...v1.30.0
 [1.29.2]: https://github.com/framatsch/TradeSensei/compare/v1.29.1...v1.29.2
 [1.29.1]: https://github.com/framatsch/TradeSensei/compare/v1.29.0...v1.29.1
 [1.29.0]: https://github.com/framatsch/TradeSensei/compare/v1.28.1...v1.29.0
