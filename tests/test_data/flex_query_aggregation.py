@@ -55,7 +55,8 @@ def parse_flex_query(file_paths):
                     continue
 
                 #print(f"Processing trade on {trade_date}: fifoPnlRealized={pnl}, IB Commission={ibCommission}, Commission={commission}", file=sys.stderr    )
-                comm= max(abs(ibCommission), abs(commission))
+                # A charge is negative, a credit is positive.
+                comm = -max(ibCommission, commission, key=abs)
                 results["total"]["pnl"] += pnl
                 results["total"]["commission"] += comm
                 results[year]["pnl"] += pnl

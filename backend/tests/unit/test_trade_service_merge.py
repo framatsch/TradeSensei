@@ -121,7 +121,7 @@ async def test_merge_trades_happy_path(service):
     exec_repo.reassign_to_trade.assert_awaited_once_with([execution.id], t1.id)
     exec_repo.mark_user_modified_for_trade.assert_not_awaited()
     service._repo.delete.assert_awaited_once_with(t2)
-    service._re_aggregate_trade.assert_awaited_once_with(t1.id)
+    service._re_aggregate_trade.assert_awaited_once_with(t1.id, closes_open_spread=True)
 
 
 @pytest.mark.asyncio

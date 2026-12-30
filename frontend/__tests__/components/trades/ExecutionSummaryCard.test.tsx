@@ -107,6 +107,38 @@ describe("ExecutionSummaryCard", () => {
   });
 
 
+  it("shows the result of the trade in the totals row, not the sum of the broker values", () => {
+    const legs = [
+      makeLeg({ id: "l1", conid: "1", commission: "2.50" }),
+      makeLeg({ id: "l2", conid: "1", direction: "SHORT", open_close: "C", commission: "2.50", pnl: "72" }),
+    ];
+
+    const { rerender } = render(<ExecutionSummaryCard trade={comboTrade} executions={legs} />);
+    expect(screen.getByText("+$77.00")).toBeInTheDocument();
+    expect(screen.getByText("$5.00")).toBeInTheDocument();
+
+    rerender(<ExecutionSummaryCard trade={{ ...comboTrade, pnl: "-77" }} executions={legs} />);
+    expect(screen.getByText("-$77.00")).toBeInTheDocument();
+  });
+
+  it("shows no result while the combo trade is open", () => {
+    const legs = [
+      makeLeg({ id: "l1", conid: "1" }),
+      makeLeg({ id: "l2", conid: "2", direction: "SHORT" }),
+      makeLeg({ id: "l3", conid: "1", direction: "SHORT", open_close: "C", pnl: "72" }),
+    ];
+
+    render(<ExecutionSummaryCard trade={{ ...comboTrade, closed_at: null, pnl: null, net_pnl: null }} executions={legs} />);
+
+    expect(screen.getAllByText("+$72.00")).toHaveLength(1);
+  });
+
+  it("shows a commission credit as a negative amount", () => {
+    render(<ExecutionSummaryCard trade={comboTrade} executions={[makeLeg({ id: "l1", commission: "-0.10" })]} />);
+
+    expect(screen.getByText("-$0.10")).toBeInTheDocument();
+  });
+
   it("renders a compact per-leg contract label for combo trades (no symbol/expiry repeated per row)", () => {
     // Strike/expiry are already sortable columns in the execution legs table
     // below, and the underlying symbol is already shown in the trade detail

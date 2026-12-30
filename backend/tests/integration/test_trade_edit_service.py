@@ -21,7 +21,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -204,9 +204,48 @@ async def _open_spread(world: World) -> uuid.UUID:
 
 async def _open_spread_with_buyback(world: World) -> tuple[uuid.UUID, uuid.UUID]:
     spread_id = await _open_spread(world)
-    await world.load(BUYBACK)
-    (buyback_id,) = [trade.id for trade in await world.trades() if trade.id != spread_id]
+    (buyback_id,) = await _load_as_false_trades(world, spread_id, BUYBACK)
     return spread_id, buyback_id
+
+
+async def _load_as_false_trades(world: World, spread_id: uuid.UUID, *rows: str) -> list[uuid.UUID]:
+    """Import single-leg closes and give each a trade of its own with the entry price 0.001.
+
+    Versions before ``combo-positions`` covered single-leg closes did this. Such trades still exist and must stay closable.
+    """
+    await world.load(*rows)
+    spread = await world.session.get(Trade, spread_id)
+    assert spread is not None
+    spread.closed_at = spread.pnl = spread.net_pnl = None
+    false_trades = []
+    for leg in await world.legs(spread_id):
+        if leg.open_close != "C":
+            continue
+        false_trade = Trade(
+            user_id=world.user_id,
+            account_id=world.account_id,
+            symbol=leg.symbol,
+            broker_conid=leg.conid,
+            asset_class=leg.asset_class,
+            multiplier=leg.multiplier,
+            currency=leg.currency,
+            direction=Direction.SHORT if leg.direction == Direction.LONG else Direction.LONG,
+            quantity=leg.quantity,
+            entry_price=Decimal("0.001"),
+            exit_price=leg.price,
+            opened_at=leg.executed_at,
+            closed_at=leg.executed_at + timedelta(seconds=1),
+            commission=leg.commission,
+            pnl=leg.pnl,
+        )
+        spread.commission -= leg.commission
+        world.session.add(false_trade)
+        await world.session.flush()
+        leg.trade_id = false_trade.id
+        false_trades.append(false_trade.id)
+    await world.session.flush()
+    world.session.expunge_all()
+    return false_trades
 
 
 async def _document(world: World, trade_id: uuid.UUID) -> dict[str, Any]:
@@ -227,7 +266,7 @@ async def test_close_with_imported_buyback_survives_later_imports(world: World, 
 
     answer = await world.close(spread_id, closing_trade_ids=[buyback_id], prices=[_price(LONG_PUT, "0")])
 
-    assert (answer["after"]["pnl"], answer["after"]["net_pnl"]) == ("-1.3", "-3.25")
+    assert (answer["after"]["pnl"], answer["after"]["net_pnl"]) == ("0", "-1.95")
     closed = await world.snapshot(spread_id)
     assert closed["trade"]["closed_at"] == CLOSED_AT.isoformat()
     assert len(closed["legs"]) == 4
@@ -259,14 +298,13 @@ async def test_close_before_buyback_is_imported(world: World, overwrite: bool) -
 
 
 async def test_close_with_two_separate_closing_trades(world: World) -> None:
-    spread_id, buyback_id = await _open_spread_with_buyback(world)
-    await world.load(SALE)
-    sale_id = next(trade.id for trade in await world.trades() if trade.id not in (spread_id, buyback_id))
+    spread_id = await _open_spread(world)
+    buyback_id, sale_id = await _load_as_false_trades(world, spread_id, BUYBACK, SALE)
 
     answer = await world.close(spread_id, closing_trade_ids=[buyback_id, sale_id], closed_at=None)
 
     assert [leg["origin"] for leg in answer["after"]["legs"]] == ["imported"] * 4
-    assert answer["after"]["pnl"] == "2.4"
+    assert answer["after"]["pnl"] == "5"
     closed = await world.snapshot(spread_id)
     await world.load_unrelated()
     assert [trade.id for trade in await world.trades()] == [spread_id]
@@ -281,13 +319,14 @@ async def test_close_trade_that_was_merged_in_web_ui(world: World) -> None:
 
     answer = await world.close(merged.id, prices=[_price(LONG_PUT, "0")])
 
-    assert (answer["after"]["pnl"], len(answer["after"]["legs"])) == ("-1.3", 4)
+    assert (answer["after"]["pnl"], len(answer["after"]["legs"])) == ("0", 4)
 
 
 async def test_close_names_second_trade_with_same_contract(world: World) -> None:
-    spread_id, buyback_id = await _open_spread_with_buyback(world)
+    spread_id = await _open_spread(world)
     await world.load(_put("495", "302", "1", "2.50", "11", "O"))
-    other_id = next(trade.id for trade in await world.trades() if trade.id not in (spread_id, buyback_id))
+    (other_id,) = [trade.id for trade in await world.trades() if trade.id != spread_id]
+    (buyback_id,) = await _load_as_false_trades(world, spread_id, BUYBACK)
 
     answer = await world.close(spread_id, closing_trade_ids=[buyback_id], prices=[_price(LONG_PUT, "0")])
 
@@ -313,8 +352,8 @@ async def test_close_warns_about_closing_trade_that_was_not_stated(world: World)
 async def test_close_same_second_keeps_the_given_trade(world: World) -> None:
     await world.load(_PUT_SPREAD_OPEN_XML)
     (spread,) = await world.trades()
-    await world.load(_put("500", "202", "1", "2.00", "01", "C", "298.70", time="140000"))
-    buyback_id = next(trade.id for trade in await world.trades() if trade.id != spread.id)
+    (buyback_id,) = await _load_as_false_trades(world, spread.id, _put("500", "202", "1", "2.00", "01", "C", "298.70", time="140000"))
+    (spread,) = [trade for trade in await world.trades() if trade.id != buyback_id]
     buyback = await world.session.get(Trade, buyback_id)
     assert buyback is not None and buyback.opened_at == spread.opened_at
 
@@ -420,8 +459,6 @@ async def test_close_refuses_time_before_opening_or_in_future(world: World, mome
         ({"conid": "1", "strike": Decimal(490)}, "not open in the trade"),
         ({"direction": Direction.SHORT}, "same direction"),
         ({"quantity": Decimal(2)}, "counts its P&L a second time"),
-        ({"pnl": Decimal(0)}, "no P&L from the broker"),
-        ({"pnl": None}, "no P&L from the broker"),
         ({"executed_at": datetime(2026, 7, 1, tzinfo=UTC)}, "before contract 800001 was opened"),
     ],
 )
@@ -436,6 +473,19 @@ async def test_close_refuses_closing_trade_that_does_not_fit(world: World, chang
         await world.preview_close(spread_id, closing_trade_ids=[buyback_id], prices=[_price(LONG_PUT, "0")])
 
     assert len(await world.trades()) == 2
+
+
+@pytest.mark.parametrize("pnl", [Decimal(0), None])
+async def test_close_accepts_closing_trade_without_broker_pnl(world: World, pnl: Decimal | None) -> None:
+    """The broker reports no P&L for an exercised leg. The result comes from the prices."""
+    spread_id, buyback_id = await _open_spread_with_buyback(world)
+    (leg,) = await world.legs(buyback_id)
+    leg.pnl = pnl
+    await world.session.flush()
+
+    answer = await world.close(spread_id, closing_trade_ids=[buyback_id], prices=[_price(LONG_PUT, "0")])
+
+    assert (answer["after"]["pnl"], answer["after"]["net_pnl"]) == ("0", "-1.95")
 
 
 async def test_close_refuses_trade_that_cannot_be_closed(world: World) -> None:
@@ -631,8 +681,8 @@ async def test_close_accepts_known_contract_name_when_closing_trade_brings_conid
 
 async def test_close_joins_journals_of_trades_opened_at_the_same_time_in_fixed_order(world: World) -> None:
     spread_id = await _open_spread(world)
-    await world.load(BUYBACK, SALE)
-    closing = [trade for trade in await world.trades() if trade.id != spread_id]
+    false_ids = await _load_as_false_trades(world, spread_id, BUYBACK, SALE)
+    closing = [trade for trade in await world.trades() if trade.id in false_ids]
     for trade in closing:
         trade.opened_at, trade.journal = CLOSED_AT, f"Journal of {trade.id}"
     closing_ids = sorted(trade.id for trade in closing)
@@ -845,8 +895,9 @@ async def test_edit_manual_closing_leg_after_real_sale(world: World) -> None:
 
     answer = await world.edit(leg.id, price="0.05")
 
-    assert (answer["before"]["pnl"], answer["after"]["pnl"]) == ("-1.3", "3.7")
-    assert (await world.edit(leg.id, pnl="-290"))["after"]["pnl"] == "8.7"
+    assert (answer["before"]["pnl"], answer["after"]["pnl"]) == ("0", "5")
+    with pytest.raises(TradeValidationError, match="computed from its prices"):
+        await world.preview_edit(leg.id, pnl="-290")
     edited = await world.snapshot(spread_id)
     await world.load_unrelated()
     assert await world.snapshot(spread_id) == edited
@@ -920,7 +971,7 @@ async def test_overclosed_spread_can_be_repaired_leg_by_leg(world: World) -> Non
     for conid in (SHORT_PUT, LONG_PUT):
         leg = await world.leg(spread_id, conid, "C")
         with pytest.raises(TradeValidationError, match="more would be closed than opened"):
-            await world.preview_edit(leg.id, quantity="4", pnl="0")
+            await world.preview_edit(leg.id, quantity="4")
         await world.edit(leg.id, quantity="1")
     assert [leg.quantity for leg in await world.legs(spread_id)] == [1, 1, 1, 1]
 
@@ -938,15 +989,15 @@ async def test_edit_refuses_closing_time_before_opening(world: World, spread: bo
         await world.preview_edit(leg.id, executed_at="2026-01-02T15:00:00Z")
 
 
-async def test_edit_opening_leg_of_closed_contract_warns(world: World) -> None:
+async def test_edit_opening_leg_of_closed_contract_changes_the_result(world: World) -> None:
     await world.load(_PUT_SPREAD_OPEN_AND_CLOSE_XML)
     (spread,) = await world.trades()
     leg = await world.leg(spread.id, SHORT_PUT, "O")
 
     preview = await world.preview_edit(leg.id, price="6")
 
-    assert preview["after"]["pnl"] == preview["before"]["pnl"]
-    assert "The P&L does not change" in preview["warnings"][0]
+    assert Decimal(preview["after"]["pnl"]) == Decimal(preview["before"]["pnl"]) + 100
+    assert preview["warnings"] == []
     with pytest.raises(TradeValidationError, match="more would be closed than opened"):
         await world.preview_edit(leg.id, quantity="0.5")
 

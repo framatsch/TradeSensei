@@ -1505,6 +1505,23 @@ class TestIBKRXMLParserCommission:
         assert len(raw) == 1
         assert raw[0].commission == Decimal("1.50")
 
+    @pytest.mark.parametrize(
+        ("ib_commission", "commission", "expected"),
+        [("0.21", "0", "-0.21"), ("0", "0.21", "-0.21"), ("0.05", "-0.21", "0.21"), ("0.21", "-0.05", "-0.21"), ("0", "0", "0")],
+    )
+    def test_commission_keeps_the_sign_of_the_larger_value(self, ib_commission: str, commission: str, expected: str) -> None:
+        """IBKR reports a charge as negative and a credit as positive. A credit is stored as negative cost."""
+        from app.utils.parsers.ibkr_xml import IBKRXMLParser
+
+        trade_xml = (
+            '<Trade assetCategory="STK" symbol="AAPL" tradeDate="20240315" dateTime="20240315;093000" quantity="10" tradePrice="150.00" '
+            f'ibCommission="{ib_commission}" commission="{commission}" currency="USD" fifoPnlRealized="0" />'
+        )
+
+        raw, _ = IBKRXMLParser().parse_raw(_make_ibkr_xml(trades_xml=trade_xml), "flex.xml")
+
+        assert raw[0].commission == Decimal(expected)
+
     @pytest.mark.unit
     def test_commission_zero_ib_and_nonzero_gen(self) -> None:
         """When ibCommission is 0, the non-zero commission value is used."""

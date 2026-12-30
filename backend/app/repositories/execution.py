@@ -889,6 +889,10 @@ class ExecutionRepository:
         if quantity <= 0:
             return None
         pnl = root.pnl * quantity / root.quantity if root.pnl is not None and closing_part_left else None
+        # An edited share can carry more commission than the broker reported. The rest
+        # must then not change its sign: charges are positive, credits negative.
+        commission = root.commission - sum((row.commission for row in kept), Decimal("0"))
+        commission = max(commission, Decimal("0")) if root.commission >= 0 else min(commission, Decimal("0"))
         return await self.create(
             user_id=root.user_id,
             account_id=root.account_id,
@@ -898,8 +902,7 @@ class ExecutionRepository:
             direction=root.direction,
             quantity=quantity,
             price=root.price,
-            # An edited share can carry more commission than the broker reported.
-            commission=max(root.commission - sum((row.commission for row in kept), Decimal("0")), Decimal("0")),
+            commission=commission,
             executed_at=root.executed_at,
             pnl=pnl,
             currency=root.currency,

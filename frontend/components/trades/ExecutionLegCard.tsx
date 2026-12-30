@@ -41,7 +41,8 @@ interface SplitValueProps {
 
 function formatNumber(value: string | null | undefined, currency = false): string {
   if (!value || !Number.isFinite(Number(value))) return "—";
-  return `${currency ? "$" : ""}${Number(value).toLocaleString("en-US", { minimumFractionDigits: currency ? 2 : 0, maximumFractionDigits: 4 })}`;
+  const amount = Number(value);
+  return `${amount < 0 ? "-" : ""}${currency ? "$" : ""}${Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: currency ? 2 : 0, maximumFractionDigits: 4 })}`;
 }
 
 function SplitValue({ asTraded, adjusted, currency = false }: SplitValueProps) {

@@ -32,7 +32,7 @@ function fmt(value: string | number | null, prefix = "$"): string {
   if (value === null || value === undefined) return "—";
   const num = typeof value === "string" ? parseFloat(value) : value;
   if (isNaN(num)) return "—";
-  return `${prefix}${num.toLocaleString("en-US", {
+  return `${num < 0 ? "-" : ""}${prefix}${Math.abs(num).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 4,
   })}`;
@@ -78,7 +78,7 @@ export function ExecutionSummaryCard({ trade, executions }: Props) {
   const activeExecutions = useMemo(() => executions.filter((execution) => !execution.deleted), [executions]);
   const isMult = trade.multiplier > 1;
 
-  const { rows, totalCommission, totalPnl, hasBrokerPnl } = useMemo(() => {
+  const { rows, totalCommission } = useMemo(() => {
       const grouped = new Map<
         string,
         {
@@ -101,8 +101,6 @@ export function ExecutionSummaryCard({ trade, executions }: Props) {
       const groupCost = new Map<string, number>();
 
       let totalCommission = 0;
-      let totalPnl = 0;
-      let hasBrokerPnl = false;
 
       for (const execution of activeExecutions) {
         const key = `${execution.symbol}:${execution.asset_class}:${execution.option_type ?? "none"}:${execution.strike ?? "none"}:${execution.expiry ?? "none"}:${execution.conid ?? "none"}`;
@@ -114,10 +112,6 @@ export function ExecutionSummaryCard({ trade, executions }: Props) {
 
         if (!isNaN(commission)) {
           totalCommission += commission;
-        }
-        if (pnl !== null && !isNaN(pnl)) {
-          hasBrokerPnl = true;
-          totalPnl += pnl;
         }
 
         const existing = grouped.get(key);
@@ -170,10 +164,13 @@ export function ExecutionSummaryCard({ trade, executions }: Props) {
         (a, b) => a.firstSeenAt - b.firstSeenAt,
       );
 
-      return { rows, totalCommission, totalPnl, hasBrokerPnl };
+      return { rows, totalCommission };
   }, [activeExecutions]);
 
   if (trade.is_combo) {
+    // The leg values come from the broker and may already contain the commission.
+    // Only the trade holds the result that its legs' prices give.
+    const totalPnl = trade.pnl === null ? null : parseFloat(trade.pnl);
     return (
       <div className="solid-card p-4">
         <div className={`flex items-center justify-between ${collapsed ? "" : "mb-3"}`}>
@@ -267,7 +264,7 @@ export function ExecutionSummaryCard({ trade, executions }: Props) {
                   Commission: <span className="text-foreground font-mono mr-2">{fmt(totalCommission)}</span>
                 </td>
                 <td className="px-3 py-2 text-right text-sm font-medium">
-                  {hasBrokerPnl ? (
+                  {totalPnl !== null ? (
                     <span className={`font-mono ${totalPnl >= 0 ? "text-success" : "text-danger"}`}>
                       {totalPnl >= 0 ? "+" : ""}
                       {fmt(totalPnl)}

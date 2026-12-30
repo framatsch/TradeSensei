@@ -16,6 +16,7 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -32,7 +33,7 @@ from app.schemas.execution import (
     MergeExecutionsRequest,
     SplitExecutionRequest,
 )
-from app.schemas.trade import MergeTradesRequest, TradeCreate, TradeRead, TradeUpdate
+from app.schemas.trade import MergeTradesRequest, TradeCreate, TradeCreateRequest, TradeRead, TradeUpdate
 
 
 class TestTradeCreate:
@@ -92,18 +93,20 @@ class TestTradeCreate:
             )
 
     @pytest.mark.unit
-    def test_negative_commission_rejected(self) -> None:
-        """Commission must be >= 0."""
-        with pytest.raises(ValidationError):
-            TradeCreate(
-                symbol="AAPL",
-                direction=Direction.LONG,
-                asset_class=AssetClass.EQUITY,
-                quantity=Decimal("10"),
-                entry_price=Decimal("150"),
-                opened_at=datetime(2025, 1, 1, tzinfo=UTC),
-                commission=Decimal("-1"),
-            )
+    def test_negative_commission_is_a_broker_credit(self) -> None:
+        """An import can bring a credit, a user cannot enter one."""
+        values: dict[str, Any] = {
+            "symbol": "AAPL",
+            "direction": Direction.LONG,
+            "asset_class": AssetClass.EQUITY,
+            "quantity": Decimal("10"),
+            "entry_price": Decimal("150"),
+            "opened_at": datetime(2025, 1, 1, tzinfo=UTC),
+            "commission": Decimal("-1"),
+        }
+        assert TradeCreate(**values).commission == Decimal("-1")
+        with pytest.raises(ValidationError, match="commission"):
+            TradeCreateRequest(**values)
 
     @pytest.mark.unit
     def test_user_rating_in_range_accepted(self) -> None:

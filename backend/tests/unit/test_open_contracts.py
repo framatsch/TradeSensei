@@ -21,7 +21,13 @@ import pytest
 
 from app.models.logical_execution import LogicalExecution
 from app.models.trade import AssetClass, Direction
-from app.utils.open_contracts import contract_positions, has_open_contract, identify_contracts, match_positions
+from app.utils.open_contracts import (
+    contract_positions,
+    has_open_contract,
+    identify_contracts,
+    match_positions,
+    trade_combo_gross_pnl,
+)
 
 
 def _option(
@@ -163,3 +169,98 @@ def test_contract_positions_orders_fills_of_the_same_second_by_broker_id() -> No
 
     for legs in ([first, second], [second, first]):
         assert contract_positions(legs)["495"].entry_price(Decimal(1), Decimal(1)) == Decimal("3.60")
+
+
+def _spread(broker_pnl: tuple[str | None, str | None] = (None, None)) -> list[LogicalExecution]:
+    """TLT 80/75 put spread, opened at 0.30 and 0.03, closed at 0.81 and 0.02."""
+    legs = [
+        _option(SHORT, "1", "0.30", 1, conid="80", strike="80"),
+        _option(LONG, "1", "0.03", 1, conid="75", strike="75"),
+        _option(LONG, "1", "0.81", 2, conid="80", strike="80", open_close="C"),
+        _option(SHORT, "1", "0.02", 2, conid="75", strike="75", open_close="C"),
+    ]
+    for leg, pnl in zip(legs[2:], broker_pnl, strict=True):
+        leg.pnl = Decimal(pnl) if pnl is not None else None
+    for leg in legs:
+        leg.origin = "imported"
+    return legs
+
+
+@pytest.mark.parametrize("broker_pnl", [("-53", "-3"), ("0", "0"), (None, None)])
+def test_combo_pnl_does_not_depend_on_broker_values(broker_pnl: tuple[str | None, str | None]) -> None:
+    assert trade_combo_gross_pnl(_spread(broker_pnl)) == Decimal("-52.00")
+
+
+def test_combo_pnl_does_not_depend_on_the_order_of_the_rows() -> None:
+    assert trade_combo_gross_pnl(_spread()[::-1]) == Decimal("-52.00")
+
+
+def test_combo_pnl_covered_call_uses_multiplier_of_each_leg() -> None:
+    legs = [
+        _stock(LONG, "100", "150", 1, conid="S"),
+        _option(SHORT, "1", "5", 1, conid="C"),
+        _stock(SHORT, "100", "155", 2, conid="S"),
+        _option(LONG, "1", "2", 2, conid="C", open_close="C"),
+    ]
+    assert trade_combo_gross_pnl(legs) == Decimal("800")
+
+
+def test_combo_pnl_ratio_spread() -> None:
+    legs = [
+        _option(SHORT, "1", "5", 1, conid="500", strike="500"),
+        _option(LONG, "2", "2", 1),
+        _option(LONG, "1", "6", 2, conid="500", strike="500", open_close="C"),
+        _option(SHORT, "1", "3", 3, open_close="C"),
+        _option(SHORT, "1", "1", 4, open_close="C"),
+    ]
+    # -100 on the short leg, +100 and -100 on the two long ones.
+    assert trade_combo_gross_pnl(legs) == Decimal("-100")
+
+
+def test_combo_pnl_partly_closed_contract_takes_oldest_opening_first() -> None:
+    legs = [_option(LONG, "1", "3", 1), _option(LONG, "1", "4", 2), _option(SHORT, "1", "5", 3, open_close="C")]
+    assert trade_combo_gross_pnl(legs) == Decimal("200")
+
+
+def test_combo_pnl_exercised_leg_loses_its_premium() -> None:
+    legs = [_option(LONG, "1", "0.12", 1), _option(SHORT, "1", "0", 2, open_close="C")]
+    assert trade_combo_gross_pnl(legs) == Decimal("-12.00")
+
+
+@pytest.mark.parametrize("opened,closed", [(["2"], ["0.66666667"] * 3), (["0.33333333"] * 3, ["1"]), (["1"], ["0.33333333"] * 3)])
+def test_combo_pnl_of_divided_execution_equals_whole_contracts(opened: list[str], closed: list[str]) -> None:
+    legs = [_option(LONG, quantity, "1", 1) for quantity in opened] + [_option(SHORT, quantity, "4", 2, open_close="C") for quantity in closed]
+
+    assert trade_combo_gross_pnl(legs) == Decimal("600" if opened == ["2"] else "300")
+    assert not has_open_contract(legs)
+
+
+def test_combo_pnl_without_opening_leg_is_unknown() -> None:
+    legs = _spread(("-53", "-3"))[2:]
+    assert trade_combo_gross_pnl(legs) is None
+
+
+def test_combo_pnl_of_overclosed_contract_is_unknown() -> None:
+    legs = [_option(LONG, "1", "3", 1), _option(SHORT, "2", "5", 3, open_close="C")]
+    assert trade_combo_gross_pnl(legs) is None
+
+
+def test_combo_pnl_without_a_close_is_unknown() -> None:
+    assert trade_combo_gross_pnl(_spread()[:2]) is None
+
+
+def test_combo_pnl_manual_leg_without_contract_adds_its_own_value() -> None:
+    manual = _stock(LONG, "1", "1", 2)
+    manual.origin = "manual"
+    legs = [*_spread(("-53", "-3")), manual]
+
+    assert trade_combo_gross_pnl(legs) == Decimal("-52.00")
+    manual.pnl = Decimal("10")
+    assert trade_combo_gross_pnl(legs) == Decimal("-42.00")
+
+
+def test_combo_pnl_imported_leg_without_contract_is_unknown() -> None:
+    imported = _stock(LONG, "1", "1", 2)
+    imported.origin = "imported"
+    imported.pnl = Decimal("10")
+    assert trade_combo_gross_pnl([*_spread(), imported]) is None

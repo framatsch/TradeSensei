@@ -200,8 +200,7 @@ class TradeCreate(BaseModel):
     )
     commission: Decimal = Field(
         default=Decimal("0"),
-        ge=Decimal("0"),
-        description="Total commission paid for this trade. Defaults to zero.",
+        description="Total commission paid for this trade. Negative when the broker credits more than it charges. Defaults to zero.",
         examples=["1.50", "3.20", "0"],
     )
     journal: str | None = Field(

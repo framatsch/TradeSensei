@@ -123,6 +123,11 @@ describe("ExecutionRow", () => {
     expect(mockMutateRestore).not.toHaveBeenCalled();
   });
 
+  it("shows a commission credit as a negative amount", () => {
+    render(<table><tbody><ExecutionRow execution={{ ...splitExecution, commission: "-0.10" }} trade={baseTrade} tradeId="trade-1" /></tbody></table>);
+    expect(screen.getByText("-$0.10")).toBeInTheDocument();
+  });
+
   it("shows single value when adjusted and raw values are equal", () => {
     const eqExec = { ...splitExecution, price: "150", raw_price: "150", quantity: "10", raw_quantity: "10" };
     render(<table><tbody><ExecutionRow execution={eqExec} trade={baseTrade} tradeId="trade-1" /></tbody></table>);
