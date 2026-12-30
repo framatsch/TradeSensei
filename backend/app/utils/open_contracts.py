@@ -21,10 +21,36 @@ from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+from app.models.logical_execution import EXECUTION_ORIGIN_MANUAL
 from app.models.trade import AssetClass, Direction
 
 if TYPE_CHECKING:
     from app.models.logical_execution import LogicalExecution
+
+# Shares of a divided execution are stored with eight decimals, so three thirds
+# add up to 0.99999999. Quantities are therefore compared after rounding.
+_QUANTITY_DECIMALS = 6
+_PNL_DECIMALS = 10
+
+
+@dataclass(frozen=True)
+class PricedLeg:
+    """The part of a combo leg that its P&L depends on.
+
+    Attributes:
+        contract: Contract key, or ``None`` when the leg cannot be assigned to one.
+        is_closing: Whether the broker marked the leg as closing.
+        stored_pnl: Value the user stored on a manual leg without a contract.
+    """
+
+    contract: str | None
+    direction: Direction
+    quantity: Decimal
+    price: Decimal
+    multiplier: int
+    is_closing: bool = False
+    stored_pnl: Decimal | None = None
+    is_manual: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,10 +169,79 @@ def match_positions(positions: dict[str, ContractPosition], legs: Sequence[Logic
     ]
 
 
+def combo_gross_pnl(legs: Sequence[PricedLeg]) -> Decimal | None:
+    """Return the gross result of the closed quantity of a combo trade, calculated from the leg prices.
+
+    Args:
+        legs: Legs in time order. The oldest opening quantity is closed first.
+
+    Returns:
+        The result, or ``None`` when nothing was closed or the prices do not
+        give one: an imported leg has no contract, a contract has no opening
+        leg, or more was closed than opened.
+    """
+    by_contract: dict[str, list[PricedLeg]] = {}
+    results: list[Decimal] = []
+    for leg in legs:
+        if leg.contract is not None:
+            by_contract.setdefault(leg.contract, []).append(leg)
+        elif not leg.is_manual:
+            return None
+        elif leg.stored_pnl is not None:
+            results.append(leg.stored_pnl)
+
+    for contract_legs in by_contract.values():
+        side = next((leg.direction for leg in contract_legs if not leg.is_closing), None)
+        if side is None:
+            return None
+        opening = [leg for leg in contract_legs if leg.direction == side]
+        closing = [leg for leg in contract_legs if leg.direction != side]
+        closed = round(sum((leg.quantity for leg in closing), Decimal(0)), _QUANTITY_DECIMALS)
+        if closed > round(sum((leg.quantity for leg in opening), Decimal(0)), _QUANTITY_DECIMALS):
+            return None
+        if closed == 0:
+            continue
+        difference = _average_value(closing, closed) - _average_value(opening, closed)
+        results.append(closed * (difference if side == Direction.LONG else -difference))
+
+    return round(sum(results, Decimal(0)), _PNL_DECIMALS) if results else None
+
+
+def _average_value(legs: Sequence[PricedLeg], quantity: Decimal) -> Decimal:
+    """Average price times multiplier of the first ``quantity`` units."""
+    taken = Decimal(0)
+    value = Decimal(0)
+    for leg in legs:
+        used = min(leg.quantity, quantity - taken)
+        taken += used
+        value += used * leg.price * Decimal(leg.multiplier)
+    return value / taken
+
+
+def trade_combo_gross_pnl(legs: Sequence[LogicalExecution]) -> Decimal | None:
+    """Return :func:`combo_gross_pnl` for the active legs of a stored trade."""
+    ordered = sorted(legs, key=leg_order)
+    return combo_gross_pnl(
+        [
+            PricedLeg(
+                contract=contract,
+                direction=leg.direction,
+                quantity=leg.quantity,
+                price=leg.price,
+                multiplier=leg.multiplier,
+                is_closing=leg.open_close == "C",
+                stored_pnl=leg.pnl,
+                is_manual=leg.origin == EXECUTION_ORIGIN_MANUAL,
+            )
+            for leg, contract in zip(ordered, identify_contracts(ordered), strict=True)
+        ]
+    )
+
+
 def has_open_contract(legs: Sequence[LogicalExecution]) -> bool:
     """Whether a spread still holds a contract. Legs that cannot be assigned count as open."""
     try:
-        return any(position.open_quantity > 0 for position in contract_positions(legs).values())
+        return any(round(position.open_quantity, _QUANTITY_DECIMALS) > 0 for position in contract_positions(legs).values())
     except ValueError:
         return True
 

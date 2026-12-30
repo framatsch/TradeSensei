@@ -345,8 +345,6 @@ class TradeEditService:
                     raise TradeValidationError(f"{prefix} leg {leg.id} has the same direction as the open contract {contract}.")
                 if leg.executed_at < positions[contract].opening[0].executed_at:
                     raise TradeValidationError(f"{prefix} leg {leg.id} was executed before contract {contract} was opened.")
-                if trade.is_combo and not leg.pnl:
-                    raise TradeValidationError(f"{prefix} leg {leg.id} has no P&L from the broker. State prices instead of the closing trade.")
                 remaining[contract] -= leg.quantity
                 if remaining[contract] < 0:
                     raise TradeValidationError(
@@ -434,35 +432,26 @@ class TradeEditService:
             raise TradeValidationError("The leg is a share of an execution that was divided between trades and cannot be edited.")
         if params.executed_at is not None and params.executed_at > datetime.now(UTC):
             raise TradeValidationError("executed_at must not be in the future.")
-        if params.pnl is not None and not trade.is_combo:
-            raise TradeValidationError("pnl has no effect here: the P&L of a trade that is not a spread is computed from its prices.")
+        if params.pnl is not None:
+            raise TradeValidationError("pnl cannot be changed: the P&L of a trade is computed from its prices.")
 
         legs = await self._exec_repo.list_by_trade_id(trade.id)
         before = _full_view(trade, legs)
         flaws_before = _flaws(trade, legs)
         changes = {name: getattr(params, name) for name in LEG_FIELDS if getattr(params, name) is not None}
-        warnings: list[str] = []
         if trade.is_combo:
             positions = _positions(trade, legs)
             _refuse_divided_closing_legs(trade, positions)
             position = next(item for item in positions.values() if leg in item.opening or leg in item.closing)
             reprices = params.price is not None or params.quantity is not None
-            if leg in position.opening:
-                if params.pnl is not None:
-                    raise TradeValidationError("pnl can only be changed on a closing leg.")
-                if reprices and position.closing:
-                    warnings.append(
-                        f"The P&L does not change: the closing legs of contract {position.contract} keep their stored P&L. "
-                        "Correct it on the closing leg if needed."
-                    )
-            elif reprices and params.pnl is None:
+            if reprices and leg in position.closing:
                 changes["pnl"] = _recomputed_pnl(position, leg, params)
 
         await self._execution_service.apply_execution_update(leg.id, user_id, LogicalExecutionUpdate(**changes))
         await self._trade_repo.mark_manually_edited(trade.id, user_id)
         legs = await self._exec_repo.list_by_trade_id(trade.id)
         _refuse_new_flaws(flaws_before, _flaws(trade, legs))
-        return _EditResult(before=before, after=_full_view(trade, legs), warnings=warnings, journal=trade.journal)
+        return _EditResult(before=before, after=_full_view(trade, legs), warnings=[], journal=trade.journal)
 
 
 def _positions(trade: Trade, legs: Sequence[LogicalExecution]) -> dict[str, ContractPosition]:
@@ -513,14 +502,15 @@ def _refuse_new_flaws(before: dict[str, _Flaws], after: dict[str, _Flaws]) -> No
             raise TradeValidationError("With this time the contract would be closed before it was opened.")
 
 
-def _recomputed_pnl(position: ContractPosition, leg: LogicalExecution, params: EditTradeLegParams) -> Decimal:
+def _recomputed_pnl(position: ContractPosition, leg: LogicalExecution, params: EditTradeLegParams) -> Decimal | None:
+    """Return the P&L shown for a corrected closing leg, or ``None`` when more is closed than was opened."""
     order = (params.executed_at or leg.executed_at, *leg_order(leg)[1:])
     earlier = [other for other in position.closing if other is not leg and leg_order(other) < order]
-    pnl = position.closing_pnl(
-        leg.price if params.price is None else params.price,
-        leg.quantity if params.quantity is None else params.quantity,
-        sum((other.quantity for other in earlier), Decimal(0)),
-    )
+    quantity = leg.quantity if params.quantity is None else params.quantity
+    already_closed = sum((other.quantity for other in earlier), Decimal(0))
+    if already_closed + quantity > sum((other.quantity for other in position.opening), Decimal(0)):
+        return None
+    pnl = position.closing_pnl(leg.price if params.price is None else params.price, quantity, already_closed)
     return pnl.quantize(_PNL_PRECISION)
 
 

@@ -52,7 +52,7 @@ from app.schemas.execution import (
 from app.services.audit_service import AuditEventService
 from app.services.corporate_action_service import CorporateActionService
 from app.utils.conflict_detection import detect_duplicate_pairs
-from app.utils.open_contracts import has_open_contract
+from app.utils.open_contracts import has_open_contract, identify_contracts, trade_combo_gross_pnl
 from app.utils.split_adjust import (
     split_adjust_execution_values,
     split_adjust_execution_values_for_holding_period,
@@ -279,8 +279,8 @@ class ExecutionService:
     async def _re_aggregate_edited_trade(self, trade_id: uuid.UUID, user_id: uuid.UUID) -> None:
         """Re-aggregate a trade after a leg edit, keeping an open spread open.
 
-        ``_re_aggregate_trade`` treats every combo as closed. An open combo that
-        still holds a contract goes back to the state the import gives it.
+        Unlike ``_re_aggregate_trade``, this also covers a spread with a leg
+        that cannot be assigned to a contract.
         """
         trade = await self.trade_repo.get_by_id(trade_id, user_id)
         was_open_combo = trade is not None and trade.is_combo and trade.closed_at is None
@@ -685,6 +685,10 @@ class ExecutionService:
             asset_class=execution.asset_class,
             direction=execution.direction,
             quantity=data.quantity_a,
+            strike=execution.strike,
+            expiry=execution.expiry,
+            option_type=execution.option_type,
+            open_close=execution.open_close,
             price=data.price_a if data.price_a is not None else execution.price,
             commission=execution.commission * (data.quantity_a / execution.quantity),
             executed_at=(data.executed_at_a if data.executed_at_a is not None else execution.executed_at),
@@ -705,6 +709,10 @@ class ExecutionService:
             asset_class=execution.asset_class,
             direction=execution.direction,
             quantity=data.quantity_b,
+            strike=execution.strike,
+            expiry=execution.expiry,
+            option_type=execution.option_type,
+            open_close=execution.open_close,
             price=data.price_b if data.price_b is not None else execution.price,
             commission=execution.commission * (data.quantity_b / execution.quantity),
             executed_at=(data.executed_at_b if data.executed_at_b is not None else execution.executed_at),
@@ -826,6 +834,10 @@ class ExecutionService:
             asset_class=primary.asset_class,
             direction=primary.direction,
             quantity=total_quantity,
+            strike=primary.strike,
+            expiry=primary.expiry,
+            option_type=primary.option_type,
+            open_close=primary.open_close,
             price=merged_price,
             commission=merged_commission,
             executed_at=merged_executed_at,
@@ -993,6 +1005,8 @@ class ExecutionService:
         user_id: uuid.UUID,
         portfolio_id: uuid.UUID | None = None,
         corporate_actions: Sequence[CorporateAction] | None = None,
+        *,
+        closes_open_spread: bool = False,
     ) -> None:
         """Re-aggregate a trade's values from its active logical executions.
 
@@ -1003,7 +1017,7 @@ class ExecutionService:
         - Entry executions (same direction): compute VWAP entry_price, total quantity.
         - Exit executions (opposite direction): compute VWAP exit_price.
         - Commission = sum of all execution commissions.
-        - PnL = sum of execution pnl values if available, else computed from prices.
+        - PnL is computed from the execution prices.
         - Net PnL = PnL - Commission.
         - opened_at = min(executed_at) of entry executions.
         - closed_at = max(executed_at) of exit executions (if fully exited).
@@ -1011,6 +1025,8 @@ class ExecutionService:
         Args:
             trade_id: Target trade ID to re-aggregate.
             user_id: For permissions check.
+            closes_open_spread: Mark an open spread as closed even if it still
+                holds a contract, as a merge does.
         """
         trade = await self.trade_repo.get_by_id(trade_id, user_id, portfolio_id)
         if not trade:
@@ -1056,8 +1072,6 @@ class ExecutionService:
         exit_qty = Decimal(0)
         exit_cost = Decimal(0)
         total_commission = Decimal(0)
-        total_pnl: Decimal | None = Decimal(0)
-        has_broker_pnl = False
 
         entry_times: list[datetime] = []
         exit_times: list[datetime] = []
@@ -1088,35 +1102,21 @@ class ExecutionService:
                 exit_cost += effective_qty * effective_price
                 exit_times.append(ex.executed_at)
 
-            # Accumulate broker-reported PnL when available
-            if ex.pnl is not None:
-                has_broker_pnl = True
-                if total_pnl is not None:
-                    total_pnl += ex.pnl
-
         _PRECISION = Decimal("0.0000000001")
         if trade.is_combo:
             trade.entry_price = None
             trade.exit_price = None
             trade.quantity = None
             trade.commission = total_commission
-            if executions:
-                opened_values = [ex.executed_at for ex in executions]
-                trade.opened_at = min(opened_values)
-                trade.closed_at = max(opened_values)
-            else:
-                trade.closed_at = None
-
-            if has_broker_pnl and total_pnl is not None:
-                trade.pnl = total_pnl.quantize(_PRECISION).normalize()
-            else:
-                trade.pnl = None
-
-            pnl_value = trade.pnl
-            if pnl_value is not None:
-                trade.net_pnl = (pnl_value - total_commission).quantize(_PRECISION).normalize()
-            else:
-                trade.net_pnl = None
+            executed_at = [ex.executed_at for ex in executions]
+            trade.opened_at = min(executed_at)
+            # A closed spread is never reopened here. Legs without a contract
+            # count as open, so a spread that has one would never close.
+            stays_open = trade.closed_at is None and not closes_open_spread and None not in identify_contracts(executions) and has_open_contract(executions)
+            trade.closed_at = None if stays_open else max(executed_at)
+            pnl = None if stays_open else trade_combo_gross_pnl(executions)
+            trade.pnl = pnl.normalize() if pnl is not None else None
+            trade.net_pnl = (pnl - total_commission).quantize(_PRECISION).normalize() if pnl is not None else None
         else:
             # --- Compute derived fields ---
             trade.quantity = entry_qty

@@ -301,9 +301,7 @@ def test_build_combo_positions_two_opens_split_close_produces_two_trades() -> No
     getting a proportional slice of the closing legs) — NOT one merged trade.
     Each opening order represents its own distinct round trip (e.g. the user
     scaled in twice, by accident or otherwise); a shared closing order does not
-    retroactively make them a single trade. Total P&L across both resulting
-    trades must equal the sum of the broker-reported closing leg P&L exactly
-    (see memory: "Combo grouping preserves total P&L").
+    retroactively make them a single trade.
     """
     open_1_a = TradeCreate(
         symbol="META",
@@ -392,7 +390,8 @@ def test_build_combo_positions_two_opens_split_close_produces_two_trades() -> No
         pnl=Decimal("-159.67"),
     )
 
-    result = build_combo_positions([open_1_a, open_1_b, open_2_a, open_2_b, close_a, close_b])
+    rows = [open_1_a, open_1_b, open_2_a, open_2_b, close_a, close_b]
+    result = build_combo_positions([row.model_copy(update={"multiplier": 100}) for row in rows])
 
     assert result.warnings == []
     assert len(result.combo_trades) == 2
@@ -406,11 +405,10 @@ def test_build_combo_positions_two_opens_split_close_produces_two_trades() -> No
     assert first.closed_at is not None
     assert second.closed_at is not None
 
-    # Total P&L is conserved exactly (each closing leg's P&L is split
-    # proportionally by matched quantity across the two open positions).
-    assert first.pnl is not None
-    assert second.pnl is not None
-    assert first.pnl + second.pnl == Decimal("87.27") + Decimal("-159.67")
+    # Each trade has the gross result of its own prices: (63.42 - 63.03) +
+    # (50.48 - 50.97) = -0.10 per share for the first, 0 for the second. The
+    # reported 87.27 and -159.67 are net of commission and not used.
+    assert (first.pnl, second.pnl) == (Decimal("-10"), Decimal("0"))
 
     # Total commission is conserved exactly (4 opening legs @ 1 + 2 closing
     # legs @ 1, split proportionally across the two trades).

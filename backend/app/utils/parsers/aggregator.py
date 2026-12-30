@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from app.models.trade import AssetClass, Direction
 from app.schemas.trade import TradeCreate
+from app.utils.open_contracts import PricedLeg, combo_gross_pnl
 from app.utils.split_adjust import apply_split_ratio, execution_effective_date
 
 if TYPE_CHECKING:
@@ -96,20 +97,78 @@ class _ComboOrderGroup:
 
 @dataclass(slots=True)
 class _OpenComboPosition:
+    """An opening order and what is left of it, kept per contract.
+
+    Attributes:
+        unit_count: Common quantity of the legs, or ``None`` for a ratio spread.
+        open_by_conid: Open quantity of each contract.
+        orphan_quantity_by_conid: Quantity each single-leg close took, by contract and execution.
+    """
+
     symbol: str
     order_id: str
-    contract_set: tuple[str, ...]
     quantities_by_conid: dict[str, Decimal]
     unit_count: Decimal | None
-    remaining_units: Decimal | None
+    side_by_conid: dict[str, Direction]
+    open_by_conid: dict[str, Decimal]
+    orphan_quantity_by_conid: dict[str, dict[uuid.UUID | str, Decimal]]
     open_legs: list[TradeCreate]
     close_legs: list[TradeCreate]
     opening_net_cash: Decimal
     db_trade_id: uuid.UUID | None = None
     anomalous_close_attached: bool = False
 
+    @property
+    def open_units(self) -> Decimal:
+        """Whole units that a combo order can still close."""
+        return min(_rounded(quantity) for quantity in self.open_by_conid.values())
+
+    @property
+    def is_flat(self) -> bool:
+        return all(_rounded(quantity) <= 0 for quantity in self.open_by_conid.values())
+
+    @property
+    def is_untouched_except_by_orphans(self) -> bool:
+        return len(self.close_legs) == sum(len(taken) for taken in self.orphan_quantity_by_conid.values())
+
+
+@dataclass(slots=True)
+class _OrphanClose:
+    """Closing quantity of a single-leg execution without an opening of its own."""
+
+    row: TradeCreate
+    execution_id: uuid.UUID | str
+    quantity: Decimal
+
+
+@dataclass(slots=True)
+class _HeldCloses:
+    """Closing legs that an open documented spread already holds."""
+
+    limit_by_conid: Mapping[str, Decimal]
+    legs: list[TradeCreate]
+    quantity_by_conid: dict[str, Decimal]
+
+    def add(self, legs: Sequence[TradeCreate], quantities: Mapping[str, Decimal]) -> bool:
+        """Hold *legs* unless that closes more than was opened."""
+        totals = {conid: self.quantity_by_conid.get(conid, Decimal("0")) + quantity for conid, quantity in quantities.items()}
+        if any(_rounded(total - self.limit_by_conid[conid]) > 0 for conid, total in totals.items()):
+            return False
+        self.legs.extend(legs)
+        self.quantity_by_conid.update(totals)
+        return True
+
+
+# A single-leg close (execution id) that must not be matched against a position
+# (opening order id), or against any position (``None``).
+_Exclusion = tuple[uuid.UUID | str, str | None]
+
 
 _COMBO_UNIT_DECIMALS = 6
+
+
+def _rounded(quantity: Decimal) -> Decimal:
+    return round(quantity, _COMBO_UNIT_DECIMALS)
 
 
 def _combo_contract_key(legs: Sequence[TradeCreate]) -> tuple[tuple[str, Decimal], ...]:
@@ -165,6 +224,19 @@ def _split_leg_by_fraction(leg: TradeCreate, fraction: Decimal) -> TradeCreate:
     return leg.model_copy(update=updates)
 
 
+def _take_from_leg(leg: TradeCreate, quantity: Decimal) -> TradeCreate:
+    """Return the share of *leg* that covers exactly *quantity* units."""
+    whole = leg.quantity or Decimal("0")
+    if quantity == whole:
+        return leg
+    updates: dict[str, object] = {"quantity": quantity}
+    for name in ("commission", "pnl", "net_pnl", "pnl_eur", "net_pnl_eur", "net_cash"):
+        value = getattr(leg, name)
+        if value is not None:
+            updates[name] = cast(Decimal, value) * quantity / whole
+    return leg.model_copy(update=updates)
+
+
 def _derive_combo_direction(opening_net_cash: Decimal) -> Direction:
     """Determine the direction of a COMBO trade based on the net cash of the opening order.
 
@@ -176,59 +248,101 @@ def _derive_combo_direction(opening_net_cash: Decimal) -> Direction:
     return Direction.LONG
 
 
-def _reserve_fixed_closes(
+def _reserve_held_closes(
     groups: Sequence[_ComboOrderGroup],
+    single_rows: Sequence[TradeCreate],
     trade_by_execution_id: Mapping[uuid.UUID, uuid.UUID],
-) -> dict[str, tuple[list[TradeCreate], Decimal]]:
-    """Take closing legs that already belong to an open position out of their orders.
+    contract_by_execution_id: Mapping[uuid.UUID, str],
+) -> tuple[dict[str, _HeldCloses], list[TradeCreate]]:
+    """Take closing legs that already belong to an open documented spread out of the matching.
 
     A closing order can be shared: its other shares are matched again, but the
     share of an isolated trade must stay with that trade.
 
     Args:
         groups: Combo orders; reserved legs are removed from them.
+        single_rows: Executions outside of combo orders.
         trade_by_execution_id: Trade of every execution held by an isolated open trade.
+        contract_by_execution_id: Contract of held executions that have no conid.
 
     Returns:
-        Reserved legs and their unit count by opening order id. Legs that do
-        not close whole units of the opening contracts stay in their order.
+        The held legs by opening order id, and the single rows that are left.
+        Legs of a combo order that do not close whole units of the opening
+        contracts stay in their order.
     """
 
     def trade_of(leg: TradeCreate) -> uuid.UUID | None:
         source_id = leg.source_execution_id
         return trade_by_execution_id.get(source_id) if isinstance(source_id, uuid.UUID) else None
 
+    held_by_order: dict[str, _HeldCloses] = {}
+    singles = list(single_rows)
     # Orders that mix opening and closing legs are left for the caller to report.
     opening_groups = [group for group in groups if {leg.open_close for leg in group.legs} == {"O"}]
     closing_groups = [group for group in groups if {leg.open_close for leg in group.legs} == {"C"}]
-    reserved: dict[str, tuple[list[TradeCreate], Decimal]] = {}
     for opening in opening_groups:
         trade_ids = {trade_of(leg) for leg in opening.legs}
         trade_id = next(iter(trade_ids)) if len(trade_ids) == 1 else None
+        if trade_id is None:
+            continue
         opening_quantities = dict(_combo_contract_key(opening.legs))
         opening_units = _combo_unit_count(opening_quantities)
-        if trade_id is None or opening_units is None:
-            continue
-        fixed: list[TradeCreate] = []
-        fixed_units = Decimal("0")
+        sides = {leg.broker_conid: leg.direction for leg in opening.legs}
+        held = _HeldCloses(limit_by_conid=opening_quantities, legs=[], quantity_by_conid={})
+
         for group in closing_groups:
             legs = [leg for leg in group.legs if trade_of(leg) == trade_id]
             quantities = dict(_combo_contract_key(legs))
-            units = _combo_unit_count(quantities) if quantities.keys() == opening_quantities.keys() else None
-            if units is None or fixed_units + units > opening_units:
+            if quantities.keys() != opening_quantities.keys():
                 continue
-            fixed.extend(legs)
-            fixed_units += units
-            group.legs = [leg for leg in group.legs if not any(leg is taken for taken in legs)]
-        if fixed:
-            reserved[opening.order_id] = (fixed, fixed_units)
-    return reserved
+            is_whole = quantities == opening_quantities if opening_units is None else _combo_unit_count(quantities) is not None
+            if is_whole and held.add(legs, quantities):
+                group.legs = [leg for leg in group.legs if not any(leg is taken for taken in legs)]
+
+        remaining: list[TradeCreate] = []
+        for row in singles:
+            source_id = row.source_execution_id
+            conid = row.broker_conid or (contract_by_execution_id.get(source_id) if isinstance(source_id, uuid.UUID) else None)
+            if (
+                conid is None
+                or trade_of(row) != trade_id
+                or conid not in opening_quantities
+                or row.open_close == "O"
+                or row.direction == sides[conid]
+                or not held.add([row.model_copy(update={"broker_conid": conid})], {conid: row.quantity or Decimal("0")})
+            ):
+                remaining.append(row)
+        singles = remaining
+        if held.legs:
+            held_by_order[opening.order_id] = held
+    return held_by_order, singles
+
+
+def _find_orphan_closes(
+    executions: Sequence[TradeCreate],
+    fifo_seeds: Sequence[TradeCreate],
+    corporate_actions: "Sequence[CorporateActionLike] | None",
+) -> list[_OrphanClose]:
+    """Return the closing quantity for which FIFO finds no opening."""
+    quantities: dict[uuid.UUID | str, Decimal] = {}
+    aggregate_executions_fifo([*fifo_seeds, *executions], corporate_actions=corporate_actions, orphan_quantities=quantities)
+    return [
+        _OrphanClose(row=row, execution_id=row.source_execution_id, quantity=quantities[row.source_execution_id])
+        for row in executions
+        # The closing part of a position flip is not known.
+        if row.source_execution_id is not None and row.source_execution_id in quantities and row.broker_conid is not None and not row.is_mixed_execution
+    ]
 
 
 def build_combo_positions(
     executions: Sequence[TradeCreate],
     protected_contracts: set[tuple[str, str | None]] | None = None,
     fixed_trade_by_execution_id: Mapping[uuid.UUID, uuid.UUID] | None = None,
+    *,
+    contract_by_execution_id: Mapping[uuid.UUID, str] | None = None,
+    fifo_seeds: Sequence[TradeCreate] = (),
+    corporate_actions: "Sequence[CorporateActionLike] | None" = None,
+    suppressed_contracts: set[tuple[str, str | None]] | None = None,
 ) -> ComboBuildResult:
     """Build COMBO trades from enriched execution rows.
 
@@ -239,8 +353,10 @@ def build_combo_positions(
     - ``net_cash``
     - ``source_execution_id``
 
-    Executions that are not combo-eligible are returned unchanged in
-    ``fifo_executions``.
+    Orders with at least two contracts are matched as a whole. A single-leg
+    close reaches a combo position only when the FIFO matching of single
+    instruments finds no opening for it. Everything that no combo position
+    takes is returned in ``fifo_executions``.
 
     Args:
         executions: Combo-eligible and non-combo executions to process.
@@ -254,6 +370,13 @@ def build_combo_positions(
         fixed_trade_by_execution_id: Trade of every execution held by an open
             metadata-protected trade. Its closing legs stay with it and are
             not matched again.
+        contract_by_execution_id: Contract of held executions that have no conid.
+        fifo_seeds: Rows that the FIFO matching gets in addition to ``fifo_executions``.
+        corporate_actions: Corporate actions that the FIFO matching applies.
+        suppressed_contracts: ``(symbol, conid)`` pairs for which the FIFO
+            matching drops a close without an opening. The trade link would then
+            cover the whole execution, so a single-leg close on such a contract
+            is matched only when open combo positions take all of it.
     """
 
     by_order: dict[str, list[TradeCreate]] = {}
@@ -274,39 +397,97 @@ def build_combo_positions(
             if leg.source_execution_id is not None:
                 combo_leg_ids.add(leg.source_execution_id)
 
-    fifo_executions = [execution for execution in executions if execution.source_execution_id not in combo_leg_ids]
+    held_closes, fifo_executions = _reserve_held_closes(
+        combo_groups,
+        [execution for execution in executions if execution.source_execution_id not in combo_leg_ids],
+        fixed_trade_by_execution_id or {},
+        contract_by_execution_id or {},
+    )
+    groups = [group for group in combo_groups if group.legs]
+    orphans = _find_orphan_closes(fifo_executions, fifo_seeds, corporate_actions) if groups else []
+
+    # A whole combo order wins over single-leg closes, and a close on a
+    # suppressed contract is taken completely or not at all. Both can be decided
+    # only after a run, so the matching is repeated with the exclusions found.
+    # They only grow, so the repetition ends.
+    excluded: set[_Exclusion] = set()
+    while True:
+        open_positions, warnings, new_exclusions = _match_combo_orders(groups, held_closes, orphans, excluded, protected_contracts)
+        taken = _quantity_taken_from_orphans(open_positions)
+        if not new_exclusions:
+            new_exclusions = {
+                (orphan.execution_id, None)
+                for orphan in orphans
+                if (orphan.row.symbol, orphan.row.broker_conid) in (suppressed_contracts or set())
+                and orphan.execution_id in taken
+                and _rounded(orphan.quantity - taken[orphan.execution_id]) > 0
+            }
+        if not new_exclusions:
+            break
+        excluded |= new_exclusions
+
+    remaining_executions: list[TradeCreate] = []
+    for row in fifo_executions:
+        rest = row.quantity or Decimal("0")
+        if row.source_execution_id is not None:
+            rest -= taken.get(row.source_execution_id, Decimal("0"))
+        if _rounded(rest) > 0 or rest == row.quantity:
+            remaining_executions.append(_take_from_leg(row, rest))
+
+    return ComboBuildResult(
+        combo_trades=[_combo_trade(position) for position in open_positions],
+        fifo_executions=remaining_executions,
+        warnings=warnings,
+    )
+
+
+def _quantity_taken_from_orphans(positions: Sequence[_OpenComboPosition]) -> dict[uuid.UUID | str, Decimal]:
+    taken: dict[uuid.UUID | str, Decimal] = {}
+    for position in positions:
+        for quantities in position.orphan_quantity_by_conid.values():
+            for execution_id, quantity in quantities.items():
+                taken[execution_id] = taken.get(execution_id, Decimal("0")) + quantity
+    return taken
+
+
+def _match_combo_orders(
+    groups: Sequence[_ComboOrderGroup],
+    held_closes: Mapping[str, _HeldCloses],
+    orphans: Sequence[_OrphanClose],
+    excluded: set[_Exclusion],
+    protected_contracts: set[tuple[str, str | None]] | None,
+) -> tuple[list[_OpenComboPosition], list[str], set[_Exclusion]]:
+    """Match combo orders and single-leg closes in time order.
+
+    Returns:
+        All positions, the warnings, and single-leg closes that took a leg which
+        a whole combo order needs. When there are any, the run is incomplete and
+        has to be repeated without them.
+    """
+
+    def event_order(event: _ComboOrderGroup | _OrphanClose) -> tuple[datetime, int]:
+        # At the same time, openings come first and single-leg closes last.
+        if isinstance(event, _OrphanClose):
+            return event.row.opened_at, 2
+        is_opening = {leg.open_close for leg in event.legs} == {"O"}
+        return min(leg.opened_at for leg in event.legs), 0 if is_opening else 1
 
     open_positions: list[_OpenComboPosition] = []
     warnings: list[str] = []
-    reserved_closes = _reserve_fixed_closes(combo_groups, fixed_trade_by_execution_id or {})
+    events: list[_ComboOrderGroup | _OrphanClose] = [*groups, *orphans]
+    for event in sorted(events, key=event_order):
+        if isinstance(event, _OrphanClose):
+            _match_orphan_close(event, open_positions, excluded)
+            continue
 
-    sorted_groups = sorted(
-        (group for group in combo_groups if group.legs),
-        key=lambda group: min((leg.opened_at for leg in group.legs), default=datetime.min.replace(tzinfo=UTC)),
-    )
-
-    for group in sorted_groups:
-        markers = {getattr(leg, "open_close", None) for leg in group.legs}
-        non_null_markers = {marker for marker in markers if marker in {"O", "C"}}
+        group = event
+        non_null_markers = {leg.open_close for leg in group.legs if leg.open_close in {"O", "C"}}
         if len(non_null_markers) != 1:
             warnings.append(f"Combo order {group.order_id} has mixed/unknown open_close markers; skipped combo matching for this order.")
             continue
 
-        marker = next(iter(non_null_markers))
-        contract_key = _combo_contract_key(group.legs)
-        contract_set = tuple(conid for conid, _ in contract_key)
-        quantities_by_conid = {conid: qty for conid, qty in contract_key}
-        symbol = group.legs[0].symbol
-
-        if marker == "O":
-            opening_net_cash = sum(
-                (cast(Decimal, getattr(leg, "net_cash", Decimal("0")) or Decimal("0")) for leg in group.legs),
-                Decimal("0"),
-            )
-            group_db_trade_id = next((leg.db_trade_id for leg in group.legs if leg.db_trade_id is not None), None)
-            unit_count = _combo_unit_count(quantities_by_conid)
-            fixed_legs, fixed_units = reserved_closes.get(group.order_id, ([], Decimal("0")))
-
+        quantities_by_conid = dict(_combo_contract_key(group.legs))
+        if non_null_markers == {"O"}:
             # Each opening order becomes its own distinct combo position — even
             # when an identical contract set is already open for this underlying
             # (e.g. the user scaled into the same spread via two separate orders).
@@ -314,107 +495,207 @@ def build_combo_positions(
             # FIFO and split proportionally below, rather than merging the opens
             # into a single position (which would misrepresent two separate round
             # trips as one).
-            open_positions.append(
-                _OpenComboPosition(
-                    symbol=symbol,
-                    order_id=group.order_id,
-                    contract_set=contract_set,
-                    quantities_by_conid=quantities_by_conid,
-                    unit_count=unit_count,
-                    remaining_units=None if unit_count is None else unit_count - fixed_units,
-                    open_legs=list(group.legs),
-                    close_legs=list(fixed_legs),
-                    opening_net_cash=opening_net_cash,
-                    db_trade_id=group_db_trade_id,
-                )
-            )
+            open_positions.append(_open_position(group, quantities_by_conid, held_closes.get(group.order_id)))
             continue
 
-        # marker == "C" => match FIFO against open positions with the same
-        # contract set, splitting the closing legs proportionally across
-        # multiple open positions when the closing quantity exceeds any single
-        # one of them (e.g. two 1-lot opens closed together in one 2-lot order).
-        close_unit_count = _combo_unit_count(quantities_by_conid)
+        not_flat = [position for position in open_positions if not position.is_flat]
+        missing_units = _match_combo_close(group, quantities_by_conid, open_positions)
+        if missing_units is None:
+            continue
+        blocking = _find_blocking_orphan(group.legs[0].symbol, quantities_by_conid, not_flat)
+        if blocking is not None:
+            return open_positions, warnings, {blocking}
+        warning = _handle_unmatched_combo_close(group, tuple(quantities_by_conid), open_positions, protected_contracts)
+        if warning is not None:
+            warnings.append(warning)
 
-        candidates = [
-            position
-            for position in open_positions
-            if position.symbol == symbol
-            and position.contract_set == contract_set
-            and not position.anomalous_close_attached
-            and (position.remaining_units is None or position.remaining_units > Decimal("0"))
-        ]
+    return open_positions, warnings, set()
 
-        if close_unit_count is None or any(position.unit_count is None for position in candidates):
-            # Ratio spread (mismatched per-leg quantities) — cannot split
-            # unit-by-unit; fall back to exact whole-order matching only.
-            matched_position = next(
-                (position for position in candidates if not position.close_legs and position.quantities_by_conid == quantities_by_conid),
-                None,
-            )
-            if matched_position is not None:
-                matched_position.close_legs.extend(group.legs)
-                matched_position.remaining_units = Decimal("0")
-                continue
-        else:
-            remaining_close_units = close_unit_count
-            for position in candidates:
-                if remaining_close_units <= Decimal("0"):
-                    break
-                position_remaining = cast(Decimal, position.remaining_units)
-                match_units = min(position_remaining, remaining_close_units)
-                if match_units <= Decimal("0"):
-                    continue
-                fraction = match_units / close_unit_count
-                position.close_legs.extend(_split_leg_by_fraction(leg, fraction) for leg in group.legs)
-                position.remaining_units = position_remaining - match_units
-                remaining_close_units -= match_units
 
-            if remaining_close_units <= Decimal("0"):
-                continue
+def _open_position(group: _ComboOrderGroup, quantities_by_conid: dict[str, Decimal], held: _HeldCloses | None) -> _OpenComboPosition:
+    held_quantities = held.quantity_by_conid if held else {}
+    return _OpenComboPosition(
+        symbol=group.legs[0].symbol,
+        order_id=group.order_id,
+        quantities_by_conid=quantities_by_conid,
+        unit_count=_combo_unit_count(quantities_by_conid),
+        side_by_conid={leg.broker_conid: leg.direction for leg in group.legs if leg.broker_conid is not None},
+        open_by_conid={conid: quantity - held_quantities.get(conid, Decimal("0")) for conid, quantity in quantities_by_conid.items()},
+        orphan_quantity_by_conid={},
+        open_legs=list(group.legs),
+        close_legs=list(held.legs) if held else [],
+        opening_net_cash=sum((leg.net_cash or Decimal("0") for leg in group.legs), Decimal("0")),
+        db_trade_id=next((leg.db_trade_id for leg in group.legs if leg.db_trade_id is not None), None),
+    )
 
-        same_symbol_open = [
-            position
-            for position in open_positions
-            if position.symbol == symbol and not position.close_legs and (position.remaining_units is None or position.remaining_units > Decimal("0"))
-        ]
-        expected_sets = [set(position.contract_set) for position in same_symbol_open]
-        received_set = set(contract_set)
-        is_protected_residue = protected_contracts is not None and all((symbol, conid) in protected_contracts for conid in contract_set)
-        if is_protected_residue:
-            logger.debug(
-                "combo_close_matches_protected_trade order_id=%s symbol=%s conids=%s",
-                group.order_id,
-                symbol,
-                received_set,
-            )
-        else:
-            warnings.append(f"Unmatched combo close order {group.order_id}: expected one of {expected_sets or '[]'}, received {received_set}.")
 
-        # Keep behavior loud and debuggable: do not reroute into FIFO.
-        # If exactly one open combo exists for the same underlying, attach anomalous
-        # close legs to preserve leg visibility while keeping the position logically open.
-        if len(same_symbol_open) == 1:
-            same_symbol_open[0].close_legs.extend(group.legs)
-            same_symbol_open[0].anomalous_close_attached = True
+def _match_orphan_close(orphan: _OrphanClose, positions: Sequence[_OpenComboPosition], excluded: set[_Exclusion]) -> None:
+    """Close the contract in the oldest positions that hold it in the opposite direction."""
+    conid = orphan.row.broker_conid
+    if conid is None or (orphan.execution_id, None) in excluded:
+        return
+    remaining = orphan.quantity
+    for position in positions:
+        if (
+            position.symbol != orphan.row.symbol
+            or position.anomalous_close_attached
+            or (orphan.execution_id, position.order_id) in excluded
+            or position.side_by_conid.get(conid) in {None, orphan.row.direction}
+        ):
+            continue
+        available = position.open_by_conid[conid]
+        if _rounded(available) <= 0:
+            continue
+        quantity = remaining if _rounded(remaining - available) <= 0 else available
+        position.close_legs.append(_take_from_leg(orphan.row, quantity))
+        position.open_by_conid[conid] = available - quantity
+        position.orphan_quantity_by_conid.setdefault(conid, {})[orphan.execution_id] = quantity
+        remaining -= quantity
+        if _rounded(remaining) <= 0:
+            return
 
-    combo_trades: list[TradeCreateWithSources] = []
-    for position in open_positions:
-        legs = [*position.open_legs, *position.close_legs]
-        opened_at = min(leg.opened_at for leg in position.open_legs)
-        closed_at: datetime | None = None
-        # A partly closed position stays open, without realized P&L, until its
-        # last unit is closed. Later closing orders keep matching it.
-        is_closed = position.remaining_units == Decimal("0") and not position.anomalous_close_attached
-        if is_closed:
-            closed_at = max(leg.opened_at for leg in position.close_legs)
 
-        total_commission = sum(((leg.commission or Decimal("0")) for leg in legs), Decimal("0"))
-        closing_pnls = [leg.pnl for leg in position.close_legs if leg.pnl is not None]
-        pnl = sum(closing_pnls, Decimal("0")) if closing_pnls and is_closed else None
-        net_pnl = (pnl - total_commission) if pnl is not None else None
+def _match_combo_close(
+    group: _ComboOrderGroup,
+    quantities_by_conid: dict[str, Decimal],
+    positions: Sequence[_OpenComboPosition],
+) -> Decimal | None:
+    """Match a closing order FIFO against open positions with the same contracts.
 
-        combo_trade = TradeCreate(
+    The closing legs are split proportionally across multiple open positions when
+    the closing quantity exceeds any single one of them (e.g. two 1-lot opens
+    closed together in one 2-lot order).
+
+    Returns:
+        ``None`` when the order was matched completely, else the units left.
+    """
+    close_unit_count = _combo_unit_count(quantities_by_conid)
+    candidates = [
+        position
+        for position in positions
+        if position.symbol == group.legs[0].symbol
+        and position.quantities_by_conid.keys() == quantities_by_conid.keys()
+        and not position.anomalous_close_attached
+        and not position.is_flat
+        and (position.unit_count is None or position.open_units > 0)
+    ]
+
+    if close_unit_count is None or any(position.unit_count is None for position in candidates):
+        # Ratio spread (mismatched per-leg quantities) — cannot split
+        # unit-by-unit; fall back to exact whole-order matching only.
+        matched = next((position for position in candidates if not position.close_legs and position.quantities_by_conid == quantities_by_conid), None)
+        if matched is None:
+            return close_unit_count or Decimal("1")
+        matched.close_legs.extend(group.legs)
+        matched.open_by_conid = dict.fromkeys(matched.open_by_conid, Decimal("0"))
+        return None
+
+    remaining_units = close_unit_count
+    for position in candidates:
+        if remaining_units <= 0:
+            break
+        match_units = min(position.open_units, remaining_units)
+        fraction = match_units / close_unit_count
+        position.close_legs.extend(_split_leg_by_fraction(leg, fraction) for leg in group.legs)
+        position.open_by_conid = {conid: quantity - match_units for conid, quantity in position.open_by_conid.items()}
+        remaining_units -= match_units
+    return remaining_units if remaining_units > 0 else None
+
+
+def _find_blocking_orphan(
+    symbol: str,
+    quantities_by_conid: dict[str, Decimal],
+    positions: Sequence[_OpenComboPosition],
+) -> _Exclusion | None:
+    """Return the latest single-leg close without which a combo order could close more.
+
+    Args:
+        symbol: Underlying of the combo order.
+        quantities_by_conid: Quantity per contract of the combo order.
+        positions: Positions that were not flat before the combo order. A position
+            that single-leg closes have made flat stays closed.
+    """
+    is_ratio = _combo_unit_count(quantities_by_conid) is None
+    for position in positions:
+        if (
+            position.symbol != symbol
+            or position.quantities_by_conid.keys() != quantities_by_conid.keys()
+            or position.anomalous_close_attached
+            or not position.orphan_quantity_by_conid
+        ):
+            continue
+        orphans_by_conid = position.orphan_quantity_by_conid
+        if is_ratio or position.unit_count is None:
+            if position.quantities_by_conid == quantities_by_conid and position.is_untouched_except_by_orphans:
+                return next(reversed(next(iter(orphans_by_conid.values())))), position.order_id
+            continue
+        open_units = position.open_units
+        units_without_orphans = min(
+            _rounded(quantity + sum(orphans_by_conid.get(conid, {}).values(), Decimal("0"))) for conid, quantity in position.open_by_conid.items()
+        )
+        if units_without_orphans <= open_units:
+            continue
+        scarce = next(conid for conid, quantity in position.open_by_conid.items() if _rounded(quantity) == open_units)
+        return next(reversed(orphans_by_conid[scarce])), position.order_id
+    return None
+
+
+def _handle_unmatched_combo_close(
+    group: _ComboOrderGroup,
+    contract_set: tuple[str, ...],
+    positions: Sequence[_OpenComboPosition],
+    protected_contracts: set[tuple[str, str | None]] | None,
+) -> str | None:
+    """Report a closing order without a matching position and keep its legs visible."""
+    symbol = group.legs[0].symbol
+    same_symbol_open = [position for position in positions if position.symbol == symbol and not position.close_legs]
+    expected_sets = [set(position.quantities_by_conid) for position in same_symbol_open]
+    received_set = set(contract_set)
+    warning: str | None = None
+    if protected_contracts is not None and all((symbol, conid) in protected_contracts for conid in contract_set):
+        logger.debug(
+            "combo_close_matches_protected_trade order_id=%s symbol=%s conids=%s",
+            group.order_id,
+            symbol,
+            received_set,
+        )
+    else:
+        warning = f"Unmatched combo close order {group.order_id}: expected one of {expected_sets or '[]'}, received {received_set}."
+
+    # Keep behavior loud and debuggable: do not reroute into FIFO.
+    # If exactly one open combo exists for the same underlying, attach anomalous
+    # close legs to preserve leg visibility while keeping the position logically open.
+    if len(same_symbol_open) == 1:
+        same_symbol_open[0].close_legs.extend(group.legs)
+        same_symbol_open[0].anomalous_close_attached = True
+    return warning
+
+
+def _combo_trade(position: _OpenComboPosition) -> TradeCreateWithSources:
+    """Return the trade of a position. It stays open, without P&L, until all contracts are flat."""
+    legs = [*position.open_legs, *position.close_legs]
+    is_closed = position.is_flat and not position.anomalous_close_attached
+    total_commission = sum((leg.commission or Decimal("0") for leg in legs), Decimal("0"))
+    pnl = (
+        combo_gross_pnl(
+            [
+                PricedLeg(
+                    contract=leg.broker_conid,
+                    direction=leg.direction,
+                    quantity=leg.quantity or Decimal("0"),
+                    price=leg.entry_price or Decimal("0"),
+                    multiplier=leg.multiplier,
+                    is_closing=is_closing,
+                )
+                for legs_of_side, is_closing in ((position.open_legs, False), (position.close_legs, True))
+                for leg in sorted(legs_of_side, key=lambda leg: leg.opened_at)
+            ]
+        )
+        if is_closed
+        else None
+    )
+    return TradeCreateWithSources(
+        trade_create=TradeCreate(
             symbol=position.symbol,
             direction=_derive_combo_direction(position.opening_net_cash),
             is_combo=True,
@@ -423,39 +704,24 @@ def build_combo_positions(
             entry_price=None,
             exit_price=None,
             commission=total_commission,
-            opened_at=opened_at,
-            closed_at=closed_at,
+            opened_at=min(leg.opened_at for leg in position.open_legs),
+            closed_at=max(leg.opened_at for leg in position.close_legs) if is_closed else None,
             pnl=pnl,
-            net_pnl=net_pnl,
+            net_pnl=pnl - total_commission if pnl is not None else None,
             currency=position.open_legs[0].currency,
             broker_order_id=position.order_id,
             db_trade_id=position.db_trade_id,
-        )
-
-        source_allocations: list[ExecutionAllocation] = []
-        for leg in legs:
-            if leg.source_execution_id is None:
-                continue
-            source_allocations.append(
-                ExecutionAllocation(
-                    execution_id=leg.source_execution_id,
-                    quantity_used=leg.quantity or Decimal("0"),
-                    commission_used=leg.commission or Decimal("0"),
-                    entry_price=leg.entry_price or Decimal("0"),
-                )
+        ),
+        source_executions=[
+            ExecutionAllocation(
+                execution_id=leg.source_execution_id,
+                quantity_used=leg.quantity or Decimal("0"),
+                commission_used=leg.commission or Decimal("0"),
+                entry_price=leg.entry_price or Decimal("0"),
             )
-
-        combo_trades.append(
-            TradeCreateWithSources(
-                trade_create=combo_trade,
-                source_executions=source_allocations,
-            )
-        )
-
-    return ComboBuildResult(
-        combo_trades=combo_trades,
-        fifo_executions=fifo_executions,
-        warnings=warnings,
+            for leg in legs
+            if leg.source_execution_id is not None
+        ],
     )
 
 
@@ -665,6 +931,7 @@ def aggregate_executions_fifo(
     conid_map: dict[str, str] | None = None,
     corporate_actions: Sequence[CorporateActionLike] | None = None,
     protected_contracts: set[tuple[str, str | None]] | None = None,
+    orphan_quantities: dict[uuid.UUID | str, Decimal] | None = None,
 ) -> list[TradeCreate]:
     """Group execution-level TradeCreate objects into round-trip TradeCreate objects.
 
@@ -692,10 +959,20 @@ def aggregate_executions_fifo(
             :class:`CorporateActionLike` that should be applied during aggregation.
             When *None* or empty the behaviour is identical to the previous
             implementation (backward compatible).
+        orphan_quantities: Filled with the closing quantity without an opening,
+            by execution id. Such a run only looks for these quantities, so
+            its messages are logged at debug level.
+
     Returns:
         A list of aggregated round-trip :class:`~app.schemas.trade.TradeCreate`
         objects.
     """
+    message_level = logging.WARNING if orphan_quantities is None else logging.DEBUG
+
+    def note_orphan(row: TradeCreate, quantity: Decimal) -> None:
+        if orphan_quantities is not None and row.source_execution_id is not None:
+            orphan_quantities[row.source_execution_id] = quantity
+
     # Sort executions chronologically
     sorted_execs = sorted(executions, key=lambda x: x.opened_at)
 
@@ -723,8 +1000,8 @@ def aggregate_executions_fifo(
         # Apply all split events that happened *before* this execution (or on the
         # same day — splits take effect at market open).
         while ca_idx < len(sorted_cas) and sorted_cas[ca_idx].date <= exec_date:
-            _apply_split_event(open_lots, sorted_cas[ca_idx])
-            _apply_split_event(orphaned_lots, sorted_cas[ca_idx])
+            _apply_split_event(open_lots, sorted_cas[ca_idx], message_level)
+            _apply_split_event(orphaned_lots, sorted_cas[ca_idx], message_level)
             ca_idx += 1
 
         # Normalize identification
@@ -766,8 +1043,10 @@ def aggregate_executions_fifo(
                 )
                 queue.append(stored_trade)
             else:
+                note_orphan(exec_trade, cast(Decimal, exec_trade.quantity))
                 if protected_contracts and (symbol, conid) in protected_contracts:
-                    logger.warning(
+                    logger.log(
+                        message_level,
                         "suppressed_orphan_lot_for_protected_contract symbol=%s conid=%s executed_at=%s",
                         symbol,
                         conid,
@@ -808,7 +1087,8 @@ def aggregate_executions_fifo(
         # emit a warning so the user knows to check for a missed split event.
         total_open_qty = sum(cast(Decimal, lot.quantity) for lot in queue)
         if exec_trade.pnl is not None and total_open_qty > 0 and exec_qty_remaining > total_open_qty * Decimal("2"):
-            logger.warning(
+            logger.log(
+                message_level,
                 "Possible unregistered split for symbol '%s': "
                 "closing execution quantity "
                 "(%s) is more than 2x the open lot quantity (%s). "
@@ -898,8 +1178,10 @@ def aggregate_executions_fifo(
         # or it's an orphaned closing quantity.
         if exec_qty_remaining > Decimal("0"):
             if is_closing_leg and not getattr(exec_trade, "is_mixed_execution", False):
+                note_orphan(exec_trade, exec_qty_remaining)
                 if protected_contracts and (symbol, conid) in protected_contracts:
-                    logger.warning(
+                    logger.log(
+                        message_level,
                         "suppressed_orphan_remainder_for_protected_contract symbol=%s conid=%s executed_at=%s",
                         symbol,
                         conid,
@@ -956,7 +1238,7 @@ def aggregate_executions_fifo(
 
     # Apply any trailing corporate actions that occurred after the last execution
     while ca_idx < len(sorted_cas):
-        _apply_split_event(open_lots, sorted_cas[ca_idx])
+        _apply_split_event(open_lots, sorted_cas[ca_idx], message_level)
         ca_idx += 1
 
     # Match any remaining open lots against orphaned lots from future imports
@@ -972,6 +1254,7 @@ def aggregate_executions_fifo(
 def _apply_split_event(
     open_lots: dict[tuple[str, str | None, str], deque[TradeCreate]],
     ca: CorporateActionLike,
+    message_level: int = logging.WARNING,
 ) -> None:
     """Apply a split event to all open lots for the affected symbol.
 
@@ -1054,7 +1337,8 @@ def _apply_split_event(
         if new_key in open_lots:
             # Merge: extend the existing new-key queue (shouldn't happen in practice)
             open_lots[new_key].extend(existing_queue)
-            logger.warning(
+            logger.log(
+                message_level,
                 "Conid remap collision: merging queues for old_key=%s into new_key=%s. This may indicate duplicate corporate actions.",
                 old_key,
                 new_key,

@@ -71,6 +71,7 @@ from app.services.brokers.registry import get_adapter
 from app.services.import_account_service import ImportAccountService
 from app.services.logical_execution_service import LogicalExecutionService
 from app.utils.conflict_detection import detect_duplicate_pairs
+from app.utils.open_contracts import identify_contracts
 from app.utils.parsers.aggregator import (
     CorporateActionLike,
     ExecutionAllocation,
@@ -614,19 +615,24 @@ class ImportService:
             trade_ids=protected_snapshot.open_trade_ids,
             existing_source_ids={row.source_execution_id for row in parsed_trades if row.source_execution_id is not None},
         )
+        suppressed_contracts = protected_snapshot.closed_contracts | {(ref.symbol, ref.conid) for ref in manual_standin_trade_contract_refs}
         combo_build_result = build_combo_positions(
             [*seed_combo_trades, *parsed_trades],
             protected_contracts=protected_snapshot.closed_contracts,
             fixed_trade_by_execution_id={
                 execution_id: protected_snapshot.trade_by_execution_id[execution_id] for execution_id in protected_snapshot.open_execution_ids
             },
+            contract_by_execution_id=await self._list_contracts_of_held_legs(protected_snapshot.open_trade_ids),
+            fifo_seeds=seed_open_protected_trades,
+            corporate_actions=ca_for_parser,
+            suppressed_contracts=suppressed_contracts,
         )
         # Use the enhanced aggregation to track source executions
         # for split-aware linking.
         fifo_trades_with_sources = aggregate_executions_fifo_with_sources(
             [*seed_open_protected_trades, *combo_build_result.fifo_executions],
             corporate_actions=ca_for_parser,
-            protected_contracts=(protected_snapshot.closed_contracts | {(ref.symbol, ref.conid) for ref in manual_standin_trade_contract_refs}),
+            protected_contracts=suppressed_contracts,
         )
         trades_with_sources = sorted(
             [*combo_build_result.combo_trades, *fifo_trades_with_sources],
@@ -1694,6 +1700,7 @@ class ImportService:
 
         executions = await self._list_executions_for_backfill(list(all_execution_ids), user_id)
         exec_meta = {e.id: (e.executed_at, e.trade_id) for e in executions}
+        closing_ids = {e.id for e in executions if e.open_close == "C"}
 
         anchor_trade_id_by_index: dict[int, uuid.UUID] = {}
         for i, tws in enumerate(trades_with_sources):
@@ -1704,7 +1711,9 @@ class ImportService:
             ]
             if not candidates:
                 continue
-            _, anchor_execution_id = min(candidates, key=lambda pair: (pair[0], pair[1]))
+            # A spread can be closed in the second it was opened. Its identity comes from the opening.
+            anchors_on_opening = tws.trade_create.is_combo
+            _, anchor_execution_id = min(candidates, key=lambda pair: (pair[0], anchors_on_opening and pair[1] in closing_ids, pair[1]))
             anchor_trade_id = exec_meta[anchor_execution_id][1]
             if anchor_trade_id is not None:
                 anchor_trade_id_by_index[i] = anchor_trade_id
@@ -2009,6 +2018,18 @@ class ImportService:
             row.open_close = leg.open_close
 
         return seed_rows
+
+    async def _list_contracts_of_held_legs(self, open_trade_ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Return the contract of legs without conid that open documented trades hold."""
+        if not open_trade_ids:
+            return {}
+        legs_by_trade = await self._exec_repo.list_by_trade_ids(list(open_trade_ids), include_deleted=False)
+        return {
+            leg.id: contract
+            for legs in legs_by_trade.values()
+            for leg, contract in zip(legs, identify_contracts(legs), strict=True)
+            if leg.conid is None and contract is not None
+        }
 
     async def _build_seed_execution_trades_for_open_protected_trades(
         self,
@@ -2399,8 +2420,9 @@ class ImportService:
             ExecutionValidationError: If allocation commissions exceed
                 original commission.
         """
-        total_used = sum(alloc.commission_used for alloc in allocations)
-        if total_used > original_commission + (Decimal("0.00000001") * max(1, len(allocations))):
+        total_used = sum((alloc.commission_used for alloc in allocations), Decimal("0"))
+        # A credit is negative, so its shares are larger than the credit itself.
+        if abs(total_used) > abs(original_commission) + (Decimal("0.00000001") * max(1, len(allocations))):
             raise ExecutionValidationError(f"Commission overflow: total used {total_used} > original {original_commission}")
 
     async def _validate_split_backfill_consistency(

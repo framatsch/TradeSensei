@@ -327,7 +327,7 @@ class TradeService:
             portfolio_id,
         )
 
-    async def _re_aggregate_trade(self, trade_id: uuid.UUID) -> None:
+    async def _re_aggregate_trade(self, trade_id: uuid.UUID, *, closes_open_spread: bool = False) -> None:
         """Re-aggregate a trade from its logical executions.
 
         Delegates to :class:`ExecutionService._re_aggregate_trade` using the
@@ -335,6 +335,8 @@ class TradeService:
 
         Args:
             trade_id: UUID of the trade to re-aggregate.
+            closes_open_spread: Mark an open spread as closed even if it still
+                holds a contract.
         """
         # Deferred imports to break circular dependency: execution -> trade
         from sqlalchemy import select as _select  # noqa: PLC0415
@@ -351,7 +353,7 @@ class TradeService:
             return
 
         exec_service = ExecutionService(self._session)
-        await exec_service._re_aggregate_trade(trade_id, trade.user_id)
+        await exec_service._re_aggregate_trade(trade_id, trade.user_id, closes_open_spread=closes_open_spread)
 
     async def create_trade(
         self,
@@ -870,8 +872,9 @@ class TradeService:
         survivor.is_manually_edited = True
         self._session.add(survivor)
 
-        # Re-aggregate survivor
-        await self._re_aggregate_trade(survivor.id)
+        # An import cannot recognise a spread that was opened with separate orders.
+        # If the merged trade stayed open, the next import would take it apart.
+        await self._re_aggregate_trade(survivor.id, closes_open_spread=True)
 
         # Reload survivor
         survivor_reloaded = await self._repo.get_by_id(survivor.id, user_id)

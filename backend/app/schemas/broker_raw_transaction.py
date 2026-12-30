@@ -111,9 +111,8 @@ class BrokerRawTransactionCreate(BaseModel):
     )
     commission: Decimal = Field(
         default=Decimal("0"),
-        ge=Decimal("0"),
         decimal_places=NUMERIC_SCALE,
-        description="Absolute commission charged for this execution.",
+        description="Commission of this execution: positive for a charge, negative for a credit.",
     )
     executed_at: datetime = Field(
         ...,

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- [backend] The MCP tool `edit_trade_leg` no longer accepts `pnl`: the P&L of every trade is computed from its prices. `close_trade` now also accepts closing trades without a broker P&L, such as an expiry or an exercise.
+
+### Fixed
+- [backend] Spreads whose legs are closed with separate orders, by expiry, or by exercise are closed by the import (`close-combo-legs-individually`). Before, the spread stayed open and each close became a false trade with an entry price of 0.001. Undocumented false trades disappear with the next import that brings a new execution; documented ones stay and can be moved with `close_trade`.
+- [backend] The P&L of a spread is computed from its prices for every broker. Before, the commission of closed IBKR spreads was subtracted twice. A migration corrects the stored results of closed spreads, including documented ones, so the net P&L of these trades changes.
+- [backend] Commission credits from IBKR raise the net P&L instead of lowering it.
+- [backend] An open spread stays open after a leg is split, moved, detached, deleted, or restored, and after a corporate action. A split or merged leg keeps strike, expiry, and option type.
+- [frontend] The totals row of the execution summary shows the P&L of the trade, and commission credits are shown as negative amounts.
+
 ## [1.29.2] - 2026-12-28
 
 ### Fixed

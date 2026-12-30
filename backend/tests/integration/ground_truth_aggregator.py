@@ -138,7 +138,7 @@ def aggregate_files_yearly_with_combos(paths: Iterable[Path]) -> dict[int, dict[
         net_cash_raw = raw.raw_data.get("netCash")
         trade.net_cash = Decimal(str(net_cash_raw)) if net_cash_raw is not None else None
 
-    combo_result = build_combo_positions(execution_trades)
+    combo_result = build_combo_positions(execution_trades, corporate_actions=corporate_actions)
     fifo_trades = aggregate_executions_fifo(
         combo_result.fifo_executions,
         corporate_actions=corporate_actions,

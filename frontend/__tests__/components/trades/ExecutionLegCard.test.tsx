@@ -149,6 +149,11 @@ describe("ExecutionLegCard read view", () => {
     expect(screen.queryByText("Symbol")).not.toBeInTheDocument();
   });
 
+  it("shows a commission credit as a negative amount", () => {
+    renderCard({ execution: { ...execution, commission: "-0.10" } });
+    expect(screen.getByText(/Comm\. -\$0\.10/)).toBeInTheDocument();
+  });
+
   it("discloses adjusted values without replacing the as-traded values", () => {
     renderCard({ execution: { ...execution, quantity: "200", price: "91.20" } });
 

@@ -32,12 +32,16 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 def _order(name: str, day: int, units: int, effect: str, pnls: tuple[Decimal, Decimal] = (Decimal(0), Decimal(0))) -> tuple[_Fill, _Fill]:
-    """Return the two legs of one spread order; an opening order sells the 500 put."""
+    """Return the two legs of one spread order; an opening order sells the 500 put at 5 and buys the 495 put at 3.
+
+    The closing prices give *pnls*. The broker value contradicts them, so a test fails when it is used.
+    """
     sign = -1 if effect == "O" else 1
-    short_pnl, long_pnl = (str(pnl * units) for pnl in pnls)
+    short_price, long_price = str(Decimal(5) - pnls[0] / 100), str(Decimal(3) + pnls[1] / 100)
+    broker_pnl = "0" if effect == "O" else str(-units)
     return (
-        _Fill(1000 + day, f"{day:02d}", sign * units, "5.0", effect, short_pnl, symbol="SPY", conid=1, order=name, strike=500),
-        _Fill(2000 + day, f"{day:02d}", -sign * units, "3.0", effect, long_pnl, symbol="SPY", conid=2, order=name, strike=495),
+        _Fill(1000 + day, f"{day:02d}", sign * units, short_price, effect, broker_pnl, symbol="SPY", conid=1, order=name, strike=500),
+        _Fill(2000 + day, f"{day:02d}", -sign * units, long_price, effect, broker_pnl, symbol="SPY", conid=2, order=name, strike=495),
     )
 
 

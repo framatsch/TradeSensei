@@ -21,10 +21,12 @@ close up to four spreads.
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import permutations, product
 
 import pytest
 
@@ -67,6 +69,12 @@ def unit_pnls(close_index: int) -> tuple[Decimal, Decimal]:
     return Decimal(300 + 10 * close_index), Decimal(-200 - close_index)
 
 
+def _close_prices(close_index: int) -> tuple[Decimal, Decimal]:
+    """Return the closing prices that give :func:`unit_pnls` for legs opened at 5."""
+    short_pnl, long_pnl = unit_pnls(close_index)
+    return Decimal(5) - short_pnl / 100, Decimal(5) + long_pnl / 100
+
+
 def _compositions(total: int) -> Iterator[tuple[int, ...]]:
     if total == 0:
         yield ()
@@ -75,14 +83,15 @@ def _compositions(total: int) -> Iterator[tuple[int, ...]]:
             yield (first, *rest)
 
 
-def _leg(order: str, conid: str, units: int, when: datetime, *, opening: bool, pnl: Decimal | None = None, fill: int = 0) -> TradeCreate:
+def _leg(order: str, conid: str, units: int, when: datetime, *, opening: bool, price: Decimal = Decimal(5), fill: int = 0) -> TradeCreate:
     is_short_leg = conid == "short"
     return TradeCreate(
         symbol="SPY",
         direction=Direction.SHORT if is_short_leg is opening else Direction.LONG,
         asset_class=AssetClass.OPTION,
         quantity=Decimal(units),
-        entry_price=Decimal("5"),
+        entry_price=price,
+        multiplier=100,
         commission=Decimal(units),
         opened_at=when,
         broker_conid=conid,
@@ -90,7 +99,8 @@ def _leg(order: str, conid: str, units: int, when: datetime, *, opening: bool, p
         broker_order_id=order,
         open_close="O" if opening else "C",
         net_cash=Decimal(500 if is_short_leg else -300) * units * (1 if opening else -1),
-        pnl=pnl,
+        # The broker value contradicts the prices, so a test fails when it is used.
+        pnl=None if opening else Decimal(-1),
     )
 
 
@@ -101,10 +111,10 @@ def _executions(opens: Sequence[int], closes: Sequence[int], *, single_fills: bo
             rows.append(_leg(f"open{index}", conid, units, _START + timedelta(days=index), opening=True))
     for index, units in enumerate(closes):
         when = _START + timedelta(days=20 + index)
-        for conid, pnl in zip(("short", "long"), unit_pnls(index), strict=True):
+        for conid, price in zip(("short", "long"), _close_prices(index), strict=True):
             fills = [1] * units if single_fills else [units]
             for number, size in enumerate(fills):
-                rows.append(_leg(f"close{index}", conid, size, when, opening=False, pnl=pnl * size, fill=number))
+                rows.append(_leg(f"close{index}", conid, size, when, opening=False, price=price, fill=number))
     return rows
 
 
@@ -161,9 +171,7 @@ def test_build_combo_positions_close_larger_than_open_rest_warns() -> None:
 def test_build_combo_positions_other_contracts_do_not_touch_partly_closed_spread() -> None:
     rows = _executions((2,), (1,), single_fills=False)
     when = _START + timedelta(days=30)
-    foreign = [
-        _leg("foreign", conid, 1, when, opening=False, pnl=Decimal("7")).model_copy(update={"broker_conid": f"other-{conid}"}) for conid in ("short", "long")
-    ]
+    foreign = [_leg("foreign", conid, 1, when, opening=False).model_copy(update={"broker_conid": f"other-{conid}"}) for conid in ("short", "long")]
 
     result = build_combo_positions([*rows, *foreign])
 
@@ -181,7 +189,7 @@ def test_build_combo_positions_ratio_spread_still_closes_as_whole() -> None:
 
     assert result.warnings == []
     assert result.combo_trades[0].trade_create.closed_at is not None
-    assert result.combo_trades[0].trade_create.pnl == sum(unit_pnls(0))
+    assert result.combo_trades[0].trade_create.pnl == unit_pnls(0)[0] + 2 * unit_pnls(0)[1]
 
 
 @pytest.mark.unit
@@ -205,7 +213,7 @@ def test_build_combo_positions_mixed_order_of_open_trade_is_still_reported() -> 
     """Reserved closing legs must not turn a mixed order into a plain opening order."""
     trade_id = uuid.uuid4()
     rows = [
-        _leg("mixed", conid, units, _START, opening=opening, pnl=None if opening else Decimal(1)).model_copy(update={"source_execution_id": uuid.uuid4()})
+        _leg("mixed", conid, units, _START, opening=opening).model_copy(update={"source_execution_id": uuid.uuid4()})
         for conid in ("short", "long")
         for opening, units in ((True, 2), (False, 1))
     ]
@@ -216,3 +224,155 @@ def test_build_combo_positions_mixed_order_of_open_trade_is_still_reported() -> 
     assert result.combo_trades == []
     assert len(result.warnings) == 1
     assert "mixed" in result.warnings[0]
+
+
+# ── Legs closed one by one ───────────────────────────────────────────────────
+
+# Contracts of each spread: the short leg first.
+_LEG_CASES = [(("a", "b"),), (("a", "b"), ("a", "c")), (("a", "b"), ("a", "b")), (("a", "b"), ("c", "b")), (("a", "b"), ("a", "c"), ("a", "b"))]
+
+
+def _contract_leg(name: str, order: str, contract: str, day: int, *, buys: bool, opening: bool, price: int, units: int = 1) -> TradeCreate:
+    return TradeCreate(
+        symbol="SPY",
+        direction=Direction.LONG if buys else Direction.SHORT,
+        asset_class=AssetClass.OPTION,
+        quantity=Decimal(units),
+        entry_price=Decimal(price),
+        commission=Decimal(units),
+        opened_at=_START + timedelta(days=day),
+        broker_conid=contract,
+        source_execution_id=name,
+        broker_order_id=order,
+        open_close="O" if opening else "C",
+        net_cash=Decimal(price * units * (-1 if buys else 1)),
+        pnl=None if opening else Decimal(-1),
+    )
+
+
+def _open_spreads(spreads: Sequence[tuple[str, str]]) -> list[TradeCreate]:
+    return [
+        _contract_leg(f"open{index}-{contract}", f"open{index}", contract, index, buys=position == 1, opening=True, price=100 + index)
+        for index, contracts in enumerate(spreads)
+        for position, contract in enumerate(contracts)
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("spreads", _LEG_CASES, ids=lambda spreads: "-".join("".join(contracts) for contracts in spreads))
+def test_every_order_of_single_leg_closes_matches_reference(spreads: tuple[tuple[str, str], ...]) -> None:
+    """Each close goes to the oldest spread that still holds the contract, whatever the order of the closes."""
+    legs = [(contract, position == 1) for contracts in spreads for position, contract in enumerate(contracts)]
+    for length in range(len(legs) + 1):
+        for order in set(permutations(legs, length)):
+            rows = _open_spreads(spreads)
+            expected: list[dict[str, int]] = [{} for _ in spreads]
+            for index, (contract, was_bought) in enumerate(order):
+                rows.append(_contract_leg(f"close{index}", f"close{index}", contract, 20 + index, buys=not was_bought, opening=False, price=10 + index))
+                target = next(number for number, contracts in enumerate(spreads) if contract in contracts and contract not in expected[number])
+                expected[target][contract] = index
+
+            result = build_combo_positions(rows)
+
+            assert (result.fifo_executions, result.warnings) == ([], [])
+            for number, (contracts, closes) in enumerate(zip(spreads, expected, strict=True)):
+                item = result.combo_trades[number]
+                assert {str(a.execution_id) for a in item.source_executions if str(a.execution_id).startswith("close")} == {
+                    f"close{index}" for index in closes.values()
+                }
+                if len(closes) < 2:
+                    assert (item.trade_create.closed_at, item.trade_create.pnl) == (None, None)
+                    continue
+                assert item.trade_create.closed_at == _START + timedelta(days=20 + max(closes.values()))
+                short, long = contracts
+                assert item.trade_create.pnl == (100 + number - 10 - closes[short]) + (10 + closes[long] - 100 - number)
+                assert item.trade_create.net_pnl == item.trade_create.pnl - 4
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("spreads", _LEG_CASES[1:], ids=lambda spreads: "-".join("".join(contracts) for contracts in spreads))
+def test_mixed_closes_lose_and_invent_nothing(spreads: tuple[tuple[str, str], ...]) -> None:
+    """Combo orders, single closes and too large closes in every order: quantity and commission add up, and nothing is overclosed."""
+    kinds: list[tuple[str, tuple[str, ...], int]] = [("combo", contracts, 1) for contracts in dict.fromkeys(spreads)]
+    kinds += [("single", (contract,), units) for contract in sorted({c for contracts in spreads for c in contracts}) for units in (1, 2)]
+    bought = {contracts[1] for contracts in spreads}
+    for sequence in product(kinds, repeat=4):
+        rows = _open_spreads(spreads)
+        for index, (_kind, contracts, units) in enumerate(sequence):
+            rows += [
+                _contract_leg(f"close{index}-{c}", f"close{index}", c, 20 + index, buys=c not in bought, opening=False, price=10, units=units)
+                for c in contracts
+            ]
+
+        result = build_combo_positions(rows)
+
+        used: Counter[str] = Counter()
+        for item, contracts in zip(result.combo_trades, spreads, strict=True):
+            per_contract: Counter[str] = Counter()
+            for allocation in item.source_executions:
+                name = str(allocation.execution_id)
+                used[name] += int(allocation.quantity_used)
+                if name.startswith("close"):
+                    per_contract[name.split("-")[1]] += int(allocation.quantity_used)
+            anomalous = item.trade_create.closed_at is None and per_contract.keys() - set(contracts)
+            if not anomalous and not result.warnings:
+                assert max(per_contract.values(), default=0) <= 1
+                assert (item.trade_create.closed_at is not None) == (sum(per_contract.values()) == 2)
+        for row in result.fifo_executions:
+            used[str(row.source_execution_id)] += int(row.quantity or 0)
+        unmatched_orders = {warning.split()[4].rstrip(":") for warning in result.warnings}
+        for row in rows:
+            name = str(row.source_execution_id)
+            if row.broker_order_id in unmatched_orders:
+                assert used[name] <= int(row.quantity or 0)
+            else:
+                assert used[name] == row.quantity
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("opens", [(2,), (1, 2), (2, 1)])
+def test_mixed_closes_of_several_units_never_overclose(opens: tuple[int, ...]) -> None:
+    """A combo order is reported only when more units are closed than single-leg closes could make room for."""
+    kinds = [(("a", "b"), 1), (("a", "b"), 2), (("a",), 1), (("a",), 2), (("b",), 1), (("b",), 2)]
+    for sequence in product(kinds, repeat=4):
+        rows = [
+            _contract_leg(f"open{index}-{c}", f"open{index}", c, index, buys=c == "b", opening=True, price=100, units=units)
+            for index, units in enumerate(opens)
+            for c in ("a", "b")
+        ]
+        for index, (contracts, units) in enumerate(sequence):
+            rows += [_contract_leg(f"close{index}-{c}", f"close{index}", c, 20 + index, buys=c == "a", opening=False, price=10, units=units) for c in contracts]
+
+        result = build_combo_positions(rows)
+
+        used: Counter[str] = Counter()
+        commission: Counter[str] = Counter()
+        for item, units in zip(result.combo_trades, opens, strict=True):
+            closing: Counter[str] = Counter()
+            for allocation in item.source_executions:
+                name = str(allocation.execution_id)
+                used[name] += allocation.quantity_used  # type: ignore[assignment]
+                commission[name] += allocation.commission_used  # type: ignore[assignment]
+                if name.startswith("close"):
+                    closing[name[-1]] += allocation.quantity_used  # type: ignore[assignment]
+            is_flat = closing["a"] == closing["b"] == units
+            assert max(closing["a"], closing["b"]) <= units, sequence
+            assert (item.trade_create.closed_at is not None) == is_flat, sequence
+            assert item.trade_create.pnl == (0 if is_flat else None), sequence
+        for row in result.fifo_executions:
+            used[str(row.source_execution_id)] += row.quantity  # type: ignore[assignment]
+            commission[str(row.source_execution_id)] += row.commission  # type: ignore[assignment]
+
+        reported = {warning.split()[4].rstrip(":") for warning in result.warnings}
+        for row in rows:
+            if row.broker_order_id not in reported:
+                # Each unit costs one, so both add up to the same number.
+                assert used[str(row.source_execution_id)] == commission[str(row.source_execution_id)] == row.quantity, sequence
+        singles = [sum(units for contracts, units in sequence if contracts == (c,)) for c in ("a", "b")]
+        combo_units = 0
+        for index, (contracts, units) in enumerate(sequence):
+            if len(contracts) == 2:
+                # A spread that single-leg closes made flat stays closed. Below this bound no spread can be flat.
+                if min(singles) + combo_units < min(opens) and combo_units + units <= sum(opens):
+                    assert f"close{index}" not in reported, sequence
+                combo_units += units

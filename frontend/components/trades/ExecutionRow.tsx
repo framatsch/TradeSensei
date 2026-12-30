@@ -47,7 +47,7 @@ interface Props {
 function fmt(value: string | null): string {
   if (!value) return "—";
   const num = parseFloat(value);
-  return isNaN(num) ? "—" : `$${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
+  return isNaN(num) ? "—" : `${num < 0 ? "-" : ""}$${Math.abs(num).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })}`;
 }
 
 function fmtQty(value: string): string {

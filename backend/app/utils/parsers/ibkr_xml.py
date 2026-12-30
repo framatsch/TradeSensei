@@ -153,6 +153,11 @@ def _safe_decimal(value: str | None, default: Decimal = Decimal("0")) -> Decimal
         return default
 
 
+def _parse_commission(elem: ET.Element) -> Decimal:
+    """Return the commission as a cost: IBKR reports a charge as negative and a credit as positive."""
+    return -max(_safe_decimal(elem.get("ibCommission")), _safe_decimal(elem.get("commission")), key=abs)
+
+
 def _derive_open_close(open_close_indicator: str) -> str | None:
     """Derive the per-leg open/close indicator from IBKR ``openCloseIndicator``.
 
@@ -437,9 +442,7 @@ class IBKRXMLParser(BrokerParser):
                 self.warnings.append(f"<Trade> element {idx} ({symbol}): skipped — could not determine a non-negative entry price.")
                 return None
 
-            ib_comm = abs(_safe_decimal(elem.get("ibCommission")))
-            gen_comm = abs(_safe_decimal(elem.get("commission")))
-            commission = max(ib_comm, gen_comm)
+            commission = _parse_commission(elem)
             pnl_raw = _safe_decimal(elem.get("fifoPnlRealized"))
             open_close_raw = (elem.get("openCloseIndicator") or "").upper()
             # A closing execution (openCloseIndicator contains "C" but not "O") with
@@ -540,9 +543,7 @@ class IBKRXMLParser(BrokerParser):
                 self.warnings.append(f"<Execution> element {idx} ({symbol}): skipped — entry price is negative.")
                 return None
 
-            ib_comm = abs(_safe_decimal(elem.get("ibCommission")))
-            gen_comm = abs(_safe_decimal(elem.get("commission")))
-            commission = max(ib_comm, gen_comm)
+            commission = _parse_commission(elem)
             currency = (elem.get("currency") or "").upper().strip() or "USD"
             open_close_raw = (elem.get("openCloseIndicator") or "").upper()
             open_close = _derive_open_close(open_close_raw)

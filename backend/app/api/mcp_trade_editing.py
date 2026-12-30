@@ -107,7 +107,7 @@ TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
                     "maxItems": 20,
                     "description": (
                         "Trades that only hold closing legs of this trade, for example an imported buyback. Their legs move into the trade "
-                        "with the price, commission and P&L of the broker, and they are deleted."
+                        "with the price and commission of the broker, and they are deleted."
                     ),
                 },
                 "prices": {
@@ -140,8 +140,8 @@ TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
     },
     "edit_trade_leg": {
         "description": (
-            "Correct price, quantity, commission, time or P&L of one leg and recompute its trade. Later imports do not overwrite the correction. "
-            + _PREVIEW_NOTE
+            "Correct price, quantity, commission or time of one leg and recompute its trade. The P&L follows from the prices. "
+            "Later imports do not overwrite the correction. " + _PREVIEW_NOTE
         ),
         "inputSchema": {
             "type": "object",
@@ -151,13 +151,6 @@ TRADE_EDITING_TOOLS: dict[str, dict[str, Any]] = {
                 "quantity": {"type": "number", "exclusiveMinimum": 0},
                 "commission": {"type": "number", "minimum": 0},
                 "executed_at": {"type": "string", "format": "date-time", "description": "Execution time with time zone."},
-                "pnl": {
-                    "type": "number",
-                    "description": (
-                        "P&L of a closing leg of a spread, before commission. Left out, it is computed from the prices when price or quantity "
-                        "changes. Not possible for trades that are not spreads."
-                    ),
-                },
                 "confirm": _CONFIRM_SCHEMA,
             },
             "required": ["leg_id"],

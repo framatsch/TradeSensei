@@ -39,7 +39,8 @@ These elements represent trading activities already aggregated by the broker (of
   3. If 0: `cost` / `quantity` / `multiplier` (absolute).
   - If the price is still <= 0, the execution is ignored.
 - **Commission determination:**
-  - Since IBKR often splits or zeros out fees (e.g., `ibCommission="0"`, but actual third-party costs are in `commission="-1.50"`), the parser takes the maximum of the absolute values of both fields: `max(abs(ibCommission), abs(commission))`. This prevents double-counting and ensures fees are captured.
+  - Since IBKR often splits or zeros out fees (e.g., `ibCommission="0"`, but actual third-party costs are in `commission="-1.50"`), the parser takes the field with the larger absolute value. This prevents double-counting and ensures fees are captured.
+  - The sign is kept: IBKR reports a charge as a negative value and a credit (e.g. an exchange rebate) as a positive value. TradeSensei stores a charge as positive and a credit as negative, so a credit raises `net_pnl`.
 - **PnL (Profit and Loss) & Closing:**
   - The field `fifoPnlRealized` is evaluated.
   - If the realized PnL is **not equal to 0**, this means that a position was (partially) closed by this line.
@@ -51,7 +52,7 @@ These elements represent granular single executions of an order.
 
 - **Processing:** Similar to `<Trade>`, but uses the fields `execDate`, `execTime`, and `price`.
 - There is no fallback via `tradeMoney` or PnL evaluation, since single executions are by definition "just" executions. The actual determination of whether a trade is closed happens later in the aggregator.
-- **Commission determination:** Identical to the `Trade` logic (`max(abs(...))`).
+- **Commission determination:** Identical to the `Trade` logic.
 
 ### 2.3 `<CashTransaction>` and `<TransactionTax>` Elements
 
@@ -147,7 +148,8 @@ Diese Elemente repräsentieren bereits vom Broker verdichtete Handelsaktivitäte
   3. Falls 0: `cost` / `quantity` / `multiplier` (absolut).
   - Ist der Preis danach <= 0, wird die Ausführung ignoriert.
 - **Kommissionsermittlung:**
-  - Da IBKR Gebühren oft aufteilt oder nullt (z.B. `ibCommission="0"`, aber tatsächliche Drittanbieterkosten in `commission="-1.50"` stehen), nimmt der Parser das Maximum der absoluten Werte beider Felder: `max(abs(ibCommission), abs(commission))`. Dies verhindert "Double-Counting" und stellt sicher, dass Gebühren erfasst werden.
+  - Da IBKR Gebühren oft aufteilt oder nullt (z.B. `ibCommission="0"`, aber tatsächliche Drittanbieterkosten in `commission="-1.50"` stehen), nimmt der Parser das Feld mit dem größeren absoluten Wert. Dies verhindert "Double-Counting" und stellt sicher, dass Gebühren erfasst werden.
+  - Das Vorzeichen bleibt erhalten: IBKR meldet eine Gebühr negativ und eine Gutschrift (z.B. eine Börsenvergütung) positiv. TradeSensei speichert eine Gebühr positiv und eine Gutschrift negativ, eine Gutschrift erhöht also `net_pnl`.
 - **PnL (Profit and Loss) & Schließen:**
   - Das Feld `fifoPnlRealized` wird ausgewertet.
   - Ist der realisierte PnL **ungleich 0**, bedeutet dies, dass durch diese Zeile eine Position (teil)geschlossen wurde.
@@ -158,7 +160,7 @@ Diese Elemente repräsentieren granulare Einzelausführungen einer Order.
 
 - **Verarbeitung:** Ähnlich wie `<Trade>`, nutzt jedoch die Felder `execDate`, `execTime` und `price`.
 - Es findet kein Fallback über `tradeMoney` oder PnL-Auswertung statt, da Einzelausführungen per Definition "nur" Ausführungen sind. Die eigentliche Ermittlung, ob ein Trade geschlossen wird, erfolgt später im Aggregator.
-- **Kommissionsermittlung:** Identisch zur `Trade` Logik (`max(abs(...))`).
+- **Kommissionsermittlung:** Identisch zur `Trade` Logik.
 
 ### 2.3 `<CashTransaction>` und `<TransactionTax>` Elemente
 - **CashTransactions:** Dividenden, Zinsen, Brokergebühren (FEE), Einzahlungen (DEPOSIT) und Auszahlungen (WITHDRAWAL). Werden direkt anhand von Textmustern im `type`-Feld von IBKR den internen Kategorien zugeordnet.
