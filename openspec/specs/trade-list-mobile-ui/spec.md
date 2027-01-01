@@ -2,9 +2,7 @@
 
 ## Purpose
 Define the mobile Trades list layout below the `lg` breakpoint, including trade cards, sorting, selection, bulk actions, a tabbed filter sheet, and pagination.
-
 ## Requirements
-
 ### Requirement: Trades list mobile layout reference
 On viewports below `lg` (`< 1024px`), the Trades list page (`/dashboard/trades`) SHALL follow the reference wireframes below. The desktop layout (`lg+`) SHALL remain unchanged. The wireframes are the visual contract for implementation and UI review (mobile baseline viewport `375×812`).
 
@@ -21,8 +19,8 @@ List (default)
 | Oct 24 → Oct 25 · IBKR Main              |
 | [Breakout] [FOMO]                  💬 2  |
 +------------------------------------------+
-| SPY 241025C580  COMBO          -$88.40   |
-| 2 @ $4.10 → $4.54                        |
+| SPY  COMBO                     -$88.40   |
+| 2 @ $4.10 Cr → $4.54 Db                  |
 | Oct 25 → Oct 25 · IBKR Main        💬 +  |
 +------------------------------------------+
 | TSLA [▼ SHORT] STK  [Open]          —    |
@@ -40,7 +38,7 @@ Selection mode
 | [x] AAPL [▲ LONG] STK        +$412.50    |
 |     100 @ $182.40 → $186.52              |
 +------------------------------------------+
-| [ ] SPY 241025C580  COMBO      -$88.40   |
+| [ ] SPY  COMBO                 -$88.40   |
 +------------------------------------------+
 | 1 selected                               |   fixed bottom bar
 | [⑂ Merge] [▤ Playbook] [# Tags] [🗑 Del] |   (Merge only with ≥ 2)
@@ -75,7 +73,7 @@ Filter bottom sheet
 ### Requirement: Trades render as tappable cards on mobile
 Below `lg`, each trade SHALL render as a `TradeCard` containing:
 1. Row 1: symbol (with corporate-action split icon if applicable), direction badge (hidden for combo trades), asset class or `COMBO`, an `Open` badge for open trades, and the P&L right-aligned and colored by sign (`—` if null).
-2. Row 2: `<quantity> @ <entry price> → <exit price>` (`—` for a missing exit price).
+2. Row 2: `<quantity> @ <entry price> → <exit price>` (`—` for a missing exit price). For an option spread with `combo_units` the line is `<combo_units> @ <net entry> → <net exit>`, in the format of the desktop list.
 3. Row 3: `<opened date> → <closed date> · <account name>`.
 4. Row 4 (only if tags exist or quick notes are enabled): taxonomy badges and, if `enable_quick_notes` is enabled, the notes-count badge.
 
@@ -92,6 +90,14 @@ Tapping the card (outside of the notes badge) SHALL navigate to `/dashboard/trad
 #### Scenario: Combo trade card hides direction
 - **WHEN** a combo trade is rendered as a card
 - **THEN** no LONG/SHORT badge is shown and `COMBO` is displayed as asset class
+
+#### Scenario: Open spread on a card
+- **WHEN** a card shows an open spread with `combo_units` 2 and `net_entry_price` 0.33
+- **THEN** its price line reads `2 @ $0.33 Cr → —`
+
+#### Scenario: Covered call on a card
+- **WHEN** a card shows a combo of shares and options
+- **THEN** its price line shows "—" for quantity, entry and exit
 
 ### Requirement: Sort dropdown replaces sortable column headers on mobile
 Below `lg`, the list toolbar SHALL contain a sort select with the options `Opened: newest`, `Opened: oldest`, `Closed: newest`, `Closed: oldest`, `P&L: highest`, `P&L: lowest`, `Symbol: A → Z`, `Symbol: Z → A`, mapped to the existing `sort_by` / `sort_dir` values. Changing the selection SHALL call the same sort handler as the table headers, so URL sync and cursor reset behave identically.
@@ -162,3 +168,4 @@ Below `lg`, the pagination footer SHALL render in two rows: the total trade coun
 #### Scenario: Paging forward on mobile
 - **WHEN** the user taps `Next ›` on page 1 and a next cursor exists
 - **THEN** page 2 is loaded and `‹ Prev` becomes enabled
+
