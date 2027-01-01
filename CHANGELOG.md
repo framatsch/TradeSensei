@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- [backend] Overview and reporting no longer fail with "Include Open" when the portfolio has open trades. Their figures count closed trades only, so open trades do not lower the win rate either.
+
 ## [1.30.0] - 2026-12-30
 
 ### Changed
