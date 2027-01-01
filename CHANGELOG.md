@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- [frontend] The vulnerable `glob` and `minimatch` copies required by jest 30 (development only) are raised to patched versions with `overrides` in `package.json`.
+
 ## [1.31.0] - 2027-01-01
 
 ### Added
