@@ -16,6 +16,7 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -296,6 +297,63 @@ async def test_analytics_summary_zero_and_single_trade_shapes(client: AsyncClien
     )
     assert single.status_code == 200, single.text
     assert single.json()["data"]["sharpe_ratio"] is None
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("currency", [{"currency_mode": "NATIVE"}, {"currency_mode": "NORMALIZED", "normalize_to": "USD"}])
+async def test_analytics_summary_with_open_trades_counts_closed_trades_only(client: AsyncClient, currency: dict[str, str]) -> None:
+    """Open trades have no close date and no result: they neither break the curves nor lower the win rate."""
+    headers = await _auth_headers(client, prefix="analytics_open")
+    portfolio_id = await _create_portfolio(client, headers, "Open Portfolio")
+    account_id = await _create_account(client, headers, portfolio_id=portfolio_id, name="Main", currency="USD")
+    for day, pnl in ((2, "30"), (3, "-10")):
+        await _create_closed_trade(
+            client,
+            headers,
+            portfolio_id=portfolio_id,
+            account_id=account_id,
+            symbol="MSFT",
+            currency="USD",
+            opened_at=datetime(2026, 1, 1, 9, 0, tzinfo=UTC),
+            closed_at=datetime(2026, 1, day, 10, 0, tzinfo=UTC),
+            pnl=Decimal(pnl),
+        )
+    created = await client.post(
+        f"/api/v1/portfolios/{portfolio_id}/trades",
+        json={
+            "account_id": account_id,
+            "symbol": "KRE",
+            "direction": "SHORT",
+            "asset_class": "EQUITY",
+            "quantity": "1",
+            "entry_price": "100",
+            "opened_at": "2026-01-04T10:00:00+00:00",
+            "currency": "USD",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["data"]["closed_at"] is None
+
+    async def summary(status: str | None) -> dict[str, Any]:
+        response = await client.post(
+            f"/api/v1/portfolios/{portfolio_id}/analytics/summary",
+            json={"filter_config": {"status": status, **currency}},
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+        data: dict[str, Any] = response.json()["data"]
+        return data
+
+    with_open = await summary(None)
+    assert with_open == await summary("closed")
+    assert with_open["total_trades"] == 2
+    assert Decimal(with_open["win_rate"]) == Decimal("0.5")
+    assert [point["date"] for point in with_open["equity_curve"]] == ["2026-01-02", "2026-01-03"]
+
+    only_open = await summary("open")
+    assert only_open["total_trades"] == 0
+    assert only_open["equity_curve"] == []
 
 
 @pytest.mark.integration

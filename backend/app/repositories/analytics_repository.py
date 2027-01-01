@@ -112,8 +112,13 @@ class AnalyticsRepository:
         filter_config: DashboardFilterConfig,
         session: AsyncSession,
     ) -> RawAggregates:
-        """Compute scalar aggregates and equity rows using SQL queries only."""
+        """Compute scalar aggregates and equity rows using SQL queries only.
+
+        Counts closed trades only, whatever the status filter says: an open trade has
+        no close date for the curves, and as a zero result it would lower the win rate.
+        """
         predicates = self._base_predicates(portfolio_id, user_id, filter_config)
+        predicates += [Trade.closed_at.is_not(None), Trade.pnl.is_not(None)]
 
         if filter_config.taxonomy_ids:
             taxonomy_subquery = (
