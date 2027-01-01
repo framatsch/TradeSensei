@@ -15,7 +15,7 @@ The system SHALL provide a `flex_query_aggregation.py` script to parse IBKR XML 
 
 #### Scenario: Running the ground-truth generator
 - **WHEN** the script is executed against historical XML files
-- **THEN** it SHALL calculate commissions using `max(abs(ibCommission), abs(commission))` and subtract taxes and fees from the net performance.
+- **THEN** it SHALL use the one of `ibCommission` and `commission` with the larger absolute value, count a positive value as a credit, and subtract taxes and fees from the net performance.
 
 ### Requirement: Cross-import seed-lot P&L is verified in CI with committed fixtures
 The system SHALL prove, using committed synthetic fixtures that do NOT require

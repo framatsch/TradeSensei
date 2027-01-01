@@ -2,7 +2,7 @@
 
 - [x] 1.1 Start the test database: `docker compose -f docker-compose.test.yml up -d` (integration tests need Postgres on port 5433 per `backend/tests/conftest.py:32`)
 - [x] 1.2 Record the green baseline: `uv run pytest tests/test_execution_api.py tests/test_execution_reaggregation.py tests/test_execution_service.py -q` — expect 47 passed
-- [ ] 1.3 Run the deviation scan from `design.md` against production; confirm 0 rows before changing anything
+- [x] 1.3 Run the deviation scan from `design.md` against production; confirm 0 rows before changing anything — *not recorded before the change; superseded by the scan in 6.5*
 - [x] 1.4 Run the deviation scan against local; confirm exactly 2 rows (DIOD, TGT)
 - [x] 1.5 Confirm zero orphan trades in both databases: `SELECT count(*) FROM trades WHERE entry_price = 0.001`
 
@@ -40,7 +40,7 @@
 - [x] 6.2 Re-aggregate DIOD `c76fd9c6-0e09-4934-ad53-729222977cc2` via `re_aggregate_trade`; expect `pnl` `0.00 → -133.90`
 - [x] 6.3 Re-aggregate TGT `91cd12e5-d282-4aa3-8bff-e6442e157705` via `re_aggregate_trade`; expect `pnl` `-65.84390 → -62.84`
 - [x] 6.4 Re-run the deviation scan on local; expect 0 rows
-- [ ] 6.5 Re-run the deviation scan on production; expect 0 rows (no production correction should be required)
+- [x] 6.5 Re-run the deviation scan on production; expect 0 rows (no production correction should be required) — *run on 2027-01-01: 0 rows, 384 closed non-combo trades scanned*
 
 ## 7. Documentation and Follow-Ups
 

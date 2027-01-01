@@ -5,7 +5,6 @@ Define how files in the Trade Sensei Execution Format are imported into `GENERIC
 accounts through the single import pipeline: mapping to canonical raw executions,
 account-scoped identity, ID-strategy locking, dry-run preview, insert-only splits, the
 import UI, and audit logging.
-
 ## Requirements
 ### Requirement: Generic files import only into GENERIC accounts
 The `generic` adapter SHALL be registered for `AccountType.GENERIC` with file-import capability only (extensions `json`, `csv`), no remote sync, no connection capability and no account binding. Generic imports SHALL terminate in `ImportService.import_trades()`.
@@ -35,7 +34,7 @@ The adapter SHALL map each execution to a canonical raw execution: `side` `BUY`�
 
 #### Scenario: Equivalence with native IBKR import
 - **WHEN** each IBKR test fixture is converted to the generic format (preserving `transactionID`→`external_id`, `brokerageOrderID`→`order_id`, `conid`→`contract_id`, open/close indicator, splits) and imported into a fresh `GENERIC` account
-- **THEN** the resulting trades (symbols, directions, quantities, prices, commissions, P&L, open/closed state, combo grouping) SHALL equal those of the native IBKR import of the same fixture
+- **THEN** the resulting trades (symbols, directions, quantities, prices, commissions, P&L, open/closed state, combo grouping) SHALL equal those of the native IBKR import of the same fixture, as long as the fixture contains no commission credit, which the generic format cannot express
 
 ### Requirement: Account-scoped raw identity
 Raw transaction IDs for generic imports SHALL be `{user_id}:generic:{account_id}:x:{external_id}` in external-ID mode and `{user_id}:generic:{account_id}:f:{fingerprint}:{ordinal}` in fingerprint mode, so identical IDs in different `GENERIC` accounts of the same user never collide.

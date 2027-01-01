@@ -590,6 +590,16 @@ become the closed part, the rest SHALL become a separate open trade, and the see
 execution SHALL be split between both. When a seed lot remains unmatched at
 the end of aggregation, the trade SHALL remain open and unchanged.
 
+The rule for a partly covered seed lot applies to single-instrument trades. An open
+protected spread SHALL stay one trade: closing executions of any of its contracts SHALL be
+linked to it, and it SHALL stay open until all its contracts are flat.
+
+Every non-deleted closing execution that an open protected spread already holds SHALL stay
+with it and SHALL reduce the open quantity of its contract before any other closing
+execution is matched. This SHALL apply whatever the origin of the execution, and also when it
+has no broker order id or no opening/closing marker, as long as its contract is known from the
+contract id or from expiry, type and strike.
+
 Protected trades remain exempt from deletion as already specified.
 
 For Schwab imports, a zero-insert pass (no newly inserted raw rows, no released raw
@@ -659,6 +669,21 @@ trigger.
 - **THEN** the import SHALL NOT skip the open rest as a protected position
 - **WHEN** a later import brings a closing execution for the other 50
 - **THEN** the second trade SHALL be closed with complete legs
+
+#### Scenario: Documented spread closed leg by leg
+
+- **GIVEN** an open metadata-protected spread with one contract per leg
+- **WHEN** one import brings the close of the short leg and two later imports bring unrelated executions
+- **THEN** the spread SHALL stay one open trade under its id, with the same closing execution after each import
+- **WHEN** a further import brings the close of the long leg
+- **THEN** the spread SHALL be closed under the same id and SHALL keep its documentation
+
+#### Scenario: Manual closing leg and the late broker row
+
+- **GIVEN** an open metadata-protected spread that holds a manual closing leg for the short put with its contract id
+- **WHEN** an import brings the broker's own close of the short put
+- **THEN** the manual leg SHALL stay linked and the broker row SHALL NOT be linked to the spread as well
+- **THEN** the broker row SHALL follow the existing rules for closes without an opening
 
 ### Requirement: Unlinkable executions are reported and flagged
 

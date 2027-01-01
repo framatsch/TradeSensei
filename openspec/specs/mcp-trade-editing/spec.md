@@ -10,7 +10,7 @@ The system SHALL offer the trade editing tools in the existing MCP connection, o
 |---|---|---|
 | `get_trade_legs` | `trade_id` | trade, `legs`, `open_contracts` (`contract`, side, quantity, average entry), `unlinked_executions`, `not_closable_reason` |
 | `close_trade` | `trade_id`, `closing_trade_ids`, `prices` (list of `contract`, `price`, `commission`), `closed_at`, `confirm` | `applied`, `before`, `after`, `warnings`, `confirm` |
-| `edit_trade_leg` | `leg_id`, any of `price`, `quantity`, `commission`, `executed_at`, `pnl`, and `confirm` | as above |
+| `edit_trade_leg` | `leg_id`, any of `price`, `quantity`, `commission`, `executed_at`, and `confirm` (`pnl` is refused) | as above |
 
 #### Scenario: One connection
 - **WHEN** a token with the permission calls `tools/list` at `/mcp`
@@ -72,7 +72,7 @@ The scenarios use an invented SPY put spread: short 500 put at 5.00 and long 495
 #### Scenario: Short leg bought back, long leg worthless
 - **GIVEN** the buyback at 2.00 was imported as a separate trade (broker P&L 298.70, commission 0.65)
 - **WHEN** `close_trade` is applied with that trade in `closing_trade_ids` and price 0 for the 495 put
-- **THEN** exactly one SPY trade SHALL exist, closed, with the id of the spread, four legs, `pnl` -1.30 and `net_pnl` -3.25
+- **THEN** exactly one SPY trade SHALL exist, closed, with the id of the spread, four legs, `pnl` 0 and `net_pnl` -1.95
 - **THEN** its journal, notes, tags, annotations, images and playbook SHALL be unchanged
 
 #### Scenario: Both legs closed with separate orders
@@ -107,7 +107,7 @@ The scenarios use an invented SPY put spread: short 500 put at 5.00 and long 495
 - **THEN** the call SHALL be refused, naming the open contracts
 
 #### Scenario: Closing trade does not fit
-- **WHEN** the closing trades hold an opening leg, a leg without opening/closing marker, a share of a divided execution, another contract, the same direction, together more than the open quantity, or for a spread a leg without a broker P&L
+- **WHEN** the closing trades hold an opening leg, a leg without opening/closing marker, a share of a divided execution, another contract, the same direction, or together more than the open quantity
 - **THEN** the call SHALL be refused, stating the reason
 
 #### Scenario: Closing trade with documentation
@@ -117,7 +117,7 @@ The scenarios use an invented SPY put spread: short 500 put at 5.00 and long 495
 #### Scenario: Marked as closed with an open contract
 - **GIVEN** a spread that was merged with the buyback in the web UI and counts as closed with three legs
 - **WHEN** `close_trade` is applied with price 0 for the 495 put
-- **THEN** the trade SHALL have four legs and `pnl` -1.30
+- **THEN** the trade SHALL have four legs and `pnl` 0
 
 #### Scenario: Trade that cannot be closed
 - **WHEN** no contract is open, a leg of a spread cannot be assigned to a contract, a closing leg of the spread is a share of a divided execution, or a contract had a corporate action while it was held
@@ -128,7 +128,7 @@ The scenarios use an invented SPY put spread: short 500 put at 5.00 and long 495
 - **THEN** the trade SHALL be closed with its P&L and SHALL be unchanged after a later import
 
 ### Requirement: Correct a leg
-`edit_trade_leg` SHALL change price, quantity, commission, time or P&L of one leg, recompute the trade, and protect it from being overwritten by later imports. Commission SHALL NOT be negative.
+`edit_trade_leg` SHALL change price, quantity, commission or time of one leg, recompute the trade, and protect it from being overwritten by later imports. Commission SHALL NOT be negative.
 
 An edit SHALL be refused if afterwards more is closed than opened, or a contract is closed before it was opened. An edit that reduces such a flaw in existing data SHALL be allowed.
 
@@ -146,12 +146,12 @@ An edit SHALL be refused if afterwards more is closed than opened, or a contract
 - **THEN** the spread SHALL stay open, and a later import of its closing order SHALL close it
 
 #### Scenario: P&L that would have no effect
-- **WHEN** `pnl` is given for a trade that is not a spread
-- **THEN** the call SHALL be refused, because its P&L is computed from prices
+- **WHEN** `pnl` is given for a leg
+- **THEN** the call SHALL be refused, because the P&L of every trade is computed from prices
 
 #### Scenario: Opening leg of a contract that was already closed
 - **WHEN** price or quantity of an opening leg of a spread is changed and its contract has closing legs
-- **THEN** the preview SHALL warn that the P&L does not change
+- **THEN** the P&L of a closed spread SHALL be recalculated from the new values
 
 #### Scenario: Leg that cannot be edited
 - **WHEN** the leg is deleted, belongs to no trade, is a share of a divided execution, or belongs to a spread with such a share as closing leg or with a leg that cannot be assigned to a contract
