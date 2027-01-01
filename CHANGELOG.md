@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.31.0] - 2027-01-01
+
 ### Added
 - [backend] Option spreads have a net price (`combo-net-price`): the trade endpoints and the MCP tool `get_trade` return `combo_units`, `net_entry_price` and `net_exit_price` per spread. A positive price is a credit, a negative one a debit. Combos that contain anything but options keep empty values.
 - [frontend] The trade list, the trade card and the execution summary show the number of spreads and the net entry and exit price of option spreads, marked `Cr` or `Db`.
@@ -1064,7 +1066,8 @@ Initial stable release. Complete trading analytics platform with portfolio manag
 [1.16.0]: https://github.com/framatsch/TradeSensei/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/framatsch/TradeSensei/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/framatsch/TradeSensei/compare/v1.13.0...v1.14.0
-[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.30.0...HEAD
+[unreleased]: https://github.com/framatsch/TradeSensei/compare/v1.31.0...HEAD
+[1.31.0]: https://github.com/framatsch/TradeSensei/compare/v1.30.0...v1.31.0
 [1.30.0]: https://github.com/framatsch/TradeSensei/compare/v1.29.2...v1.30.0
 [1.29.2]: https://github.com/framatsch/TradeSensei/compare/v1.29.1...v1.29.2
 [1.29.1]: https://github.com/framatsch/TradeSensei/compare/v1.29.0...v1.29.1
