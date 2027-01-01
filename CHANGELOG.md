@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [backend] Option spreads have a net price (`combo-net-price`): the trade endpoints and the MCP tool `get_trade` return `combo_units`, `net_entry_price` and `net_exit_price` per spread. A positive price is a credit, a negative one a debit. Combos that contain anything but options keep empty values.
+- [frontend] The trade list, the trade card and the execution summary show the number of spreads and the net entry and exit price of option spreads, marked `Cr` or `Db`.
+
+### Changed
+- [frontend] The trade list columns `Entry Price` and `Exit Price` are titled `Entry` and `Exit`.
+
 ### Fixed
 - [backend] Overview and reporting no longer fail with "Include Open" when the portfolio has open trades. Their figures count closed trades only, so open trades do not lower the win rate either.
 

@@ -21,6 +21,7 @@
 
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
+import { NetPrice } from "@/components/trades/NetPrice";
 import type { LogicalExecution, Trade } from "@/lib/types";
 
 interface Props {
@@ -203,6 +204,23 @@ export function ExecutionSummaryCard({ trade, executions }: Props) {
             Computed
           </span>
         </div>
+
+        {!collapsed && trade.combo_units != null && (
+          <dl className="mb-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+            <div className="flex items-baseline gap-2">
+              <dt className="text-xs text-muted-foreground">Spreads</dt>
+              <dd className="font-mono font-medium text-foreground">{fmtQty(trade.combo_units)}</dd>
+            </div>
+            <div className="flex items-baseline gap-2">
+              <dt className="text-xs text-muted-foreground">Net entry</dt>
+              <dd className="font-mono font-medium text-foreground"><NetPrice value={trade.net_entry_price} /></dd>
+            </div>
+            <div className="flex items-baseline gap-2">
+              <dt className="text-xs text-muted-foreground">Net exit</dt>
+              <dd className="font-mono font-medium text-foreground"><NetPrice value={trade.net_exit_price} /></dd>
+            </div>
+          </dl>
+        )}
 
         <div className={collapsed ? "hidden" : "overflow-x-auto"}>
           <table className="w-full text-sm">

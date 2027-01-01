@@ -85,4 +85,19 @@ describe("TradeRow", () => {
       expect(variant.queryByText("OPTION")).not.toBeInTheDocument();
     }
   });
+
+  const spread = { ...baseTrade, is_combo: true, asset_class: null, quantity: null, entry_price: null, exit_price: null, combo_units: 1 };
+  // quantity, entry and exit column
+  const priceCells = (table: ReturnType<typeof renderTradeVariants>) =>
+    [4, 6, 7].map((index) => table.getAllByRole("cell")[index].textContent);
+
+  it.each([
+    ["closed spread", { ...spread, net_entry_price: "0.67", net_exit_price: "-0.73" }, ["1", "$0.67 Crcredit", "$0.73 Dbdebit"]],
+    ["open spread", { ...spread, combo_units: 2, net_entry_price: "1.615", net_exit_price: null }, ["2", "$1.615 Crcredit", "—"]],
+    ["expired spread", { ...spread, net_entry_price: "-4.56", net_exit_price: "0" }, ["1", "$4.56 Dbdebit", "$0.00"]],
+    ["covered call", { ...spread, combo_units: null, net_entry_price: null, net_exit_price: null }, ["—", "—", "—"]],
+    ["single trade", { ...baseTrade, exit_price: "110" }, ["10", "$100.00", "$110.00"]],
+  ])("shows quantity, entry and exit of a %s", (_name, trade, expected) => {
+    expect(priceCells(renderTradeVariants(trade as Trade))).toEqual(expected);
+  });
 });

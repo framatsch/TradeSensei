@@ -232,6 +232,11 @@ export interface Trade {
   quantity: string | null;
   entry_price: string | null;
   exit_price: string | null;
+  /** Number of spreads of an option spread; null or missing for every other trade. */
+  combo_units?: number | null;
+  /** Net price per spread: positive is a credit, negative a debit. */
+  net_entry_price?: string | null;
+  net_exit_price?: string | null;
   chart_quantity?: string | null;
   chart_entry_price?: string | null;
   chart_exit_price?: string | null;

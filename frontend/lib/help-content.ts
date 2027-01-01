@@ -201,21 +201,21 @@ export const HELP_SECTIONS: HelpSection[] = [
         label: "Entry Price",
         summary: "The price at which the position was opened.",
         detail:
-          "The average fill price when you entered the trade. For options this is the premium paid or received per contract. Used to calculate gross P&L and return percentage.",
+          "The average fill price when you entered the trade. For options this is the premium paid or received per contract. Used to calculate gross P&L and return percentage.\n\nFor an option spread the trade list shows the net price per spread: the premium received minus the premium paid. `Cr` is a credit (you received money), `Db` is a debit (you paid money). Combos that include shares show no price.",
       },
       {
         id: "exit-price",
         label: "Exit Price",
         summary: "The price at which the position was closed.",
         detail:
-          "The average fill price when you exited the trade. The difference between Exit Price and Entry Price (adjusted for direction) determines your raw profit or loss per unit.",
+          "The average fill price when you exited the trade. The difference between Exit Price and Entry Price (adjusted for direction) determines your raw profit or loss per unit.\n\nFor an option spread this is the net price per spread of all closing legs, marked `Cr` or `Db` like the entry. It appears once every leg is closed. A spread that expired worthless shows `$0.00`.",
       },
       {
         id: "quantity",
         label: "Quantity",
         summary: "The number of shares, contracts, or units traded.",
         detail:
-          "Combined with Entry and Exit Price, Quantity determines the total dollar value of the position. Larger quantity means greater exposure — both upside and downside.",
+          "Combined with Entry and Exit Price, Quantity determines the total dollar value of the position. Larger quantity means greater exposure — both upside and downside.\n\nFor an option spread this is the number of spreads. A 1-2-1 butterfly counts as one.",
       },
       {
         id: "fees-commissions",

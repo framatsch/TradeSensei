@@ -47,6 +47,7 @@ from app.schemas.trade import (
 )
 from app.services.cache_service import CacheService
 from app.services.storage_service import StorageService
+from app.utils.open_contracts import combo_net_prices
 from app.utils.split_adjust import execution_effective_date, split_adjust_execution_values
 
 if TYPE_CHECKING:
@@ -206,6 +207,10 @@ class TradeService:
             read = read.derive_chart_basis_and_corporate_action_impact()
 
             if read.is_combo:
+                net_prices = combo_net_prices(trade, executions)
+                read.combo_units = net_prices.units
+                read.net_entry_price = net_prices.entry
+                read.net_exit_price = net_prices.exit
                 read.corporate_action_impact = []
                 reads.append(read)
                 continue

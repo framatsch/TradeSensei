@@ -220,4 +220,24 @@ describe("ExecutionSummaryCard", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Total Quantity").closest(".hidden")).toBeNull();
   });
+
+  it.each([
+    ["closed", "-0.50", "$0.50 Dbdebit"],
+    ["open", null, "—"],
+    ["expired", "0", "$0.00"],
+  ])("shows number and net prices of an %s spread above the instruments, outside the scrolling table", (_name, netExit, exitText) => {
+    render(<ExecutionSummaryCard trade={{ ...comboTrade, combo_units: 2, net_entry_price: "1.615", net_exit_price: netExit }} executions={[makeLeg({})]} />);
+
+    const values = Object.fromEntries(screen.getAllByRole("term").map((term) => [term.textContent, term.nextElementSibling?.textContent]));
+    expect(values).toEqual({ Spreads: "2", "Net entry": "$1.615 Crcredit", "Net exit": exitText });
+    expect(screen.getByRole("table").parentElement).not.toContainElement(screen.getByText("Net entry"));
+  });
+
+  it("shows no net prices for a covered call or a single trade", () => {
+    const { rerender } = render(<ExecutionSummaryCard trade={{ ...comboTrade, combo_units: null }} executions={[makeLeg({})]} />);
+    expect(screen.queryByText("Net entry")).not.toBeInTheDocument();
+
+    rerender(<ExecutionSummaryCard trade={{ ...comboTrade, is_combo: false }} executions={[makeLeg({})]} />);
+    expect(screen.queryByText("Net entry")).not.toBeInTheDocument();
+  });
 });

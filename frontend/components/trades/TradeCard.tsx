@@ -19,6 +19,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, MessageSquare, Split } from "lucide-react";
 import { QuickNoteInput } from "@/components/notes/QuickNoteInput";
+import { NetPrice } from "@/components/trades/NetPrice";
 import { TaxonomyBadge } from "@/components/trades/TaxonomyBadge";
 import useFeatureFlag from "@/hooks/useFeatureFlag";
 import { formatSplitRatio } from "@/lib/formatSplitRatio";
@@ -103,7 +104,11 @@ export function TradeCard({ trade, selectionMode = false, isSelected = false, on
               </span>
             </div>
             <p className="font-mono text-xs text-muted-foreground">
-              {trade.quantity === null ? "—" : Number(trade.quantity).toLocaleString("en-US", { maximumFractionDigits: 3 })} @ {formatPrice(trade.entry_price)} → {formatPrice(trade.exit_price)}
+              {trade.combo_units != null ? (
+                <>{trade.combo_units.toLocaleString("en-US")} @ <NetPrice value={trade.net_entry_price} /> → <NetPrice value={trade.net_exit_price} /></>
+              ) : (
+                <>{trade.quantity === null ? "—" : Number(trade.quantity).toLocaleString("en-US", { maximumFractionDigits: 3 })} @ {formatPrice(trade.entry_price)} → {formatPrice(trade.exit_price)}</>
+              )}
             </p>
             <p className="break-words text-xs text-muted-foreground">
               <span className="font-mono">{formatDate(trade.opened_at)} → {formatDate(trade.closed_at)}</span> · {trade.account_name ?? "—"}

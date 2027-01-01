@@ -19,6 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from math import gcd
 from typing import TYPE_CHECKING
 
 from app.models.logical_execution import EXECUTION_ORIGIN_MANUAL
@@ -26,11 +27,14 @@ from app.models.trade import AssetClass, Direction
 
 if TYPE_CHECKING:
     from app.models.logical_execution import LogicalExecution
+    from app.models.trade import Trade
 
 # Shares of a divided execution are stored with eight decimals, so three thirds
 # add up to 0.99999999. Quantities are therefore compared after rounding.
 _QUANTITY_DECIMALS = 6
 _PNL_DECIMALS = 10
+# Precision of a stored leg price.
+_PRICE_DECIMALS = 8
 
 
 @dataclass(frozen=True)
@@ -236,6 +240,67 @@ def trade_combo_gross_pnl(legs: Sequence[LogicalExecution]) -> Decimal | None:
             for leg, contract in zip(ordered, identify_contracts(ordered), strict=True)
         ]
     )
+
+
+@dataclass(frozen=True)
+class ComboNetPrices:
+    """Net prices of an option spread. All values are ``None`` when they have no clear meaning.
+
+    Attributes:
+        units: Number of spreads.
+        entry: Net price per spread of the opening legs. Positive is a credit, negative a debit.
+        exit: The same for the closing legs, or ``None`` while the trade is open.
+    """
+
+    units: int | None = None
+    entry: Decimal | None = None
+    exit: Decimal | None = None
+
+
+def combo_net_prices(trade: Trade, legs: Sequence[LogicalExecution]) -> ComboNetPrices:
+    """Return number, net entry price and net exit price of an option spread.
+
+    The prices explain the gross result:
+    ``(entry + exit) * units * multiplier`` equals the P&L of a closed spread.
+
+    Args:
+        trade: Trade the legs belong to.
+        legs: Legs with their stored values, not split-adjusted ones. Deleted legs are ignored.
+    """
+    empty = ComboNetPrices()
+    active = [leg for leg in legs if not leg.deleted]
+    if not trade.is_combo or not active:
+        return empty
+    if any(leg.asset_class != AssetClass.OPTION for leg in active) or len({(leg.multiplier, leg.currency) for leg in active}) > 1:
+        return empty
+    try:
+        positions = contract_positions(active).values()
+    except ValueError:
+        return empty
+
+    opened = [round(_total(position.opening), _QUANTITY_DECIMALS) for position in positions]
+    # contract_positions splits the legs by direction. A leg marked as closing can therefore land on the opening side:
+    # when its contract has no opening leg, or when the trade later held the contract the other way round.
+    has_closing_as_opening = any(leg.open_close == "C" for position in positions for leg in position.opening)
+    if has_closing_as_opening or any(quantity <= 0 or quantity != int(quantity) for quantity in opened):
+        return empty
+
+    units = gcd(*(int(quantity) for quantity in opened))
+    entry = _net_price([position.opening for position in positions], units)
+    closed = [round(_total(position.closing), _QUANTITY_DECIMALS) for position in positions]
+    is_closed = trade.closed_at is not None and closed == opened
+    return ComboNetPrices(units, entry, _net_price([position.closing for position in positions], units) if is_closed else None)
+
+
+def _net_price(legs_by_contract: Sequence[Sequence[LogicalExecution]], units: int) -> Decimal:
+    """Premium received minus premium paid, per spread."""
+    cash = Decimal(0)
+    for legs in legs_by_contract:
+        quantity = _total(legs)
+        value = sum((leg.quantity * leg.price for leg in legs), Decimal(0)) * round(quantity, _QUANTITY_DECIMALS) / quantity
+        cash += value if legs[0].direction == Direction.SHORT else -value
+    # normalize() removes trailing zeros. Adding 0 turns its 1E+2 into 100, and -0 into 0.
+    return round(cash / units, _PRICE_DECIMALS).normalize() + 0
 
 
 def has_open_contract(legs: Sequence[LogicalExecution]) -> bool:

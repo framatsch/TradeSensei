@@ -70,6 +70,7 @@ from app.models.trade import AssetClass, Trade
 from app.models.trade_annotation import TradeAnnotation
 from app.models.trade_taxonomy import TradeTaxonomy
 from app.repositories._annotation_filter import apply_annotation_filters as _apply_annotation_filters
+from app.repositories.execution import ExecutionRepository
 from app.schemas.annotation_definition import AnnotationDefinitionCreate, AnnotationDefinitionUpdate
 from app.schemas.annotation_filter import AnnotationFilterItem
 from app.schemas.note import TradeNoteCreate, TradeNoteUpdate
@@ -84,6 +85,7 @@ from app.services.storage_service import StorageService
 from app.services.taxonomy_service import TaxonomyService
 from app.services.trade_service import TradeService
 from app.utils.annotation_mapping import map_value_to_column
+from app.utils.open_contracts import ComboNetPrices, combo_net_prices
 from app.utils.scope_utils import scope_contains
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
@@ -1432,6 +1434,7 @@ async def _handle_get_trade(
 
     note_service = NoteService(db)
     notes = await note_service.list_notes(trade_id=trade.id, user_id=user_id)
+    net_prices = combo_net_prices(trade, await ExecutionRepository(db).list_by_trade_id(trade.id)) if trade.is_combo else ComboNetPrices()
 
     return {
         "id": str(trade.id),
@@ -1441,6 +1444,10 @@ async def _handle_get_trade(
         "quantity": _serialize_decimal(trade.quantity),
         "entry_price": _serialize_decimal(trade.entry_price),
         "exit_price": _serialize_decimal(trade.exit_price),
+        "is_combo": trade.is_combo,
+        "combo_units": net_prices.units,
+        "net_entry_price": None if net_prices.entry is None else f"{net_prices.entry:f}",
+        "net_exit_price": None if net_prices.exit is None else f"{net_prices.exit:f}",
         "stop_loss": _serialize_decimal(trade.stop_loss),
         "take_profit": _serialize_decimal(trade.take_profit),
         "opened_at": _serialize_datetime(trade.opened_at),
@@ -2316,7 +2323,10 @@ _TOOL_REGISTRY: dict[str, dict[str, Any]] = {
     "get_trade": {
         "description": (
             "Load a single trade by ID, including core fields, journal, taxonomy/annotation "
-            "assignments, image reference count and filenames, and embedded quick notes."
+            "assignments, image reference count and filenames, and embedded quick notes. "
+            "An option spread (is_combo) has no entry_price, exit_price or quantity. Instead it has combo_units (number of spreads), "
+            "net_entry_price and net_exit_price per spread: a positive net price is a credit (cash received), a negative one a debit (cash paid). "
+            "They are null for combos that hold anything but options, and net_exit_price is null while the spread is open."
         ),
         "inputSchema": {
             "type": "object",

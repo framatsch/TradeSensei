@@ -7023,6 +7023,24 @@ export type TradeRead = {
      */
     exit_price: string | null;
     /**
+     * Combo Units
+     *
+     * Number of spreads of a COMBO trade that consists only of options: the greatest common divisor of the opened quantities. Null for other trades and when the legs give no clear net price.
+     */
+    combo_units?: number | null;
+    /**
+     * Net Entry Price
+     *
+     * Net price per spread at which an option spread was opened, calculated from the prices as traded. Positive is a credit (cash received), negative a debit (cash paid). Null whenever combo_units is null.
+     */
+    net_entry_price?: string | null;
+    /**
+     * Net Exit Price
+     *
+     * Net price per spread at which an option spread was closed, with the same sign as net_entry_price: positive is a credit, negative a debit. Null while the trade is open or not all contracts are closed. For a closed spread, (net_entry_price + net_exit_price) * combo_units * multiplier equals the gross pnl.
+     */
+    net_exit_price?: string | null;
+    /**
      * Chart Quantity
      *
      * Chart-adjusted quantity derived on read.

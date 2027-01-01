@@ -73,8 +73,8 @@ test.describe('Trades List', () => {
       'Asset Class',
       'Qty',
       'Broker',
-      'Entry Price',
-      'Exit Price',
+      'Entry',
+      'Exit',
       'PnL',
       'Opened At',
       'Closed At',
@@ -88,7 +88,7 @@ test.describe('Trades List', () => {
     await page.setViewportSize({ width: 1440, height: 900 });
 
     for (const header of expectedHeaders) {
-      await expect(page.getByRole('columnheader', { name: header })).toBeVisible({
+      await expect(page.getByRole('columnheader', { name: header, exact: true })).toBeVisible({
         timeout: 10_000,
       });
     }

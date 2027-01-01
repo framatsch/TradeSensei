@@ -20,7 +20,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_serializer, field_validator, model_validator
 
 from app.core.config import settings
 from app.core.constants import JOURNAL_MAX_LENGTH, SYMBOL_MAX_LENGTH, SYMBOL_MIN_LENGTH
@@ -830,6 +830,31 @@ class TradeRead(BaseModel):
         description=("Execution price at which the position was closed. Null if the trade is still open."),
         examples=["155.00", "1.0901", None],
     )
+    combo_units: int | None = Field(
+        default=None,
+        description=(
+            "Number of spreads of a COMBO trade that consists only of options: the greatest common divisor of the opened quantities. "
+            "Null for other trades and when the legs give no clear net price."
+        ),
+        examples=[1, 2, None],
+    )
+    net_entry_price: Decimal | None = Field(
+        default=None,
+        description=(
+            "Net price per spread at which an option spread was opened, calculated from the prices as traded. "
+            "Positive is a credit (cash received), negative a debit (cash paid). Null whenever combo_units is null."
+        ),
+        examples=["0.67", "-4.56", None],
+    )
+    net_exit_price: Decimal | None = Field(
+        default=None,
+        description=(
+            "Net price per spread at which an option spread was closed, with the same sign as net_entry_price: positive is a credit, negative a debit. "
+            "Null while the trade is open or not all contracts are closed. For a closed spread, "
+            "(net_entry_price + net_exit_price) * combo_units * multiplier equals the gross pnl."
+        ),
+        examples=["-0.73", "2.61", "0", None],
+    )
     chart_quantity: Decimal | None = Field(
         default=None,
         description="Chart-adjusted quantity derived on read.",
@@ -1000,6 +1025,11 @@ class TradeRead(BaseModel):
         description="UTC timestamp of the most recent update to this record.",
         examples=["2024-03-15T15:45:02Z"],
     )
+
+    @field_serializer("net_entry_price", "net_exit_price", when_used="json")
+    def _serialize_net_price(self, value: Decimal | None) -> str | None:
+        """Write the price without an exponent, which ``str`` would use for very small values."""
+        return None if value is None else f"{value:f}"
 
     @model_validator(mode="before")
     @classmethod

@@ -7,6 +7,8 @@
 
 ## Table of Contents
 
+- [Dashboard Filters](#dashboard-filters)
+  - [Open vs. Closed Trades](#open-closed-filter)
 - [Dashboard Metrics](#dashboard-metrics)
   - [Net P&L](#net-pnl)
   - [Win Rate](#win-rate)
@@ -66,10 +68,29 @@
   - [Account](#account)
   - [Equity Curve](#equity-curve)
   - [Import Source](#import-source)
+- [Import from other brokers](#import-from-other-brokers)
+  - [Import from other brokers](#import-from-other-brokers)
+  - [Trade Sensei Execution Format v1](#generic-execution-format)
+  - [Execution identity and safe re-imports](#generic-import-identity)
+  - [Preview and confirmation](#generic-import-preview)
 - [AI & MCP Integration](#ai-mcp-integration)
   - [MCP Integration](#mcp-integration)
   - [Personal Access Token (PAT)](#mcp-pat)
+  - [Token Permissions and Accounts](#mcp-permissions)
+  - [Changing Trades via MCP](#mcp-trade-editing)
   - [AI Prompt Examples](#mcp-ai-prompts)
+
+---
+
+## Dashboard Filters
+
+### Open vs. Closed Trades {#open-closed-filter}
+
+**Why you should usually filter by 'Closed' trades for performance analysis.**
+
+Open trades have no realized P&L yet, so their P&L is treated as $0. If you include 'Open' trades (or select 'Both'), these trades inflate your total trade count without contributing to wins or losses. This artificially lowers your Win Rate and Expectancy. To get accurate statistical metrics (like Win Rate, R-Multiple, Sharpe Ratio), always keep the filter set to 'Closed'. Only include 'Open' if you want to analyze your current floating exposure.
+
+> ⚠️ **Watch out:** Including open trades in your reporting will artificially lower your Win Rate.
 
 ---
 
@@ -245,17 +266,23 @@ Complements Monthly PnL by separating frequency (win rate) from magnitude (PnL).
 
 The average fill price when you entered the trade. For options this is the premium paid or received per contract. Used to calculate gross P&L and return percentage.
 
+For an option spread the trade list shows the net price per spread: the premium received minus the premium paid. `Cr` is a credit (you received money), `Db` is a debit (you paid money). Combos that include shares show no price.
+
 ### Exit Price {#exit-price}
 
 **The price at which the position was closed.**
 
 The average fill price when you exited the trade. The difference between Exit Price and Entry Price (adjusted for direction) determines your raw profit or loss per unit.
 
+For an option spread this is the net price per spread of all closing legs, marked `Cr` or `Db` like the entry. It appears once every leg is closed. A spread that expired worthless shows `$0.00`.
+
 ### Quantity {#quantity}
 
 **The number of shares, contracts, or units traded.**
 
 Combined with Entry and Exit Price, Quantity determines the total dollar value of the position. Larger quantity means greater exposure — both upside and downside.
+
+For an option spread this is the number of spreads. A 1-2-1 butterfly counts as one.
 
 ### Fees / Commissions {#fees-commissions}
 
@@ -617,7 +644,61 @@ The Equity Curve plots your cumulative P&L trade by trade (or day by day), givin
 
 **The broker or file format used to bring trades into Trade Sensei.**
 
-Trade Sensei supports importing trade history from Interactive Brokers (IBKR Flex Query XML) and Charles Schwab (CSV). Imported trades are parsed, normalised into the platform's data model, and linked to the Account you select during the import. IBKR multi-leg option combo orders are grouped into single COMBO trades with per-leg Open/Close markers while preserving total P&L. Re-importing the same file is safe — duplicates are detected and skipped.
+Trade Sensei supports importing trade history from Interactive Brokers (IBKR Flex Query XML), Charles Schwab (JSON) and, via SnapTrade with your own Personal key, many other brokerages (API sync). Imported trades are parsed, normalised into the platform's data model, and linked to the Account you select during the import. Re-importing the same file is safe — duplicates are detected and skipped.
+
+---
+
+## Import from other brokers
+
+### Import from other brokers {#import-from-other-brokers}
+
+**Convert another broker's individual fills to the Trade Sensei Execution Format v1.**
+
+Create an **Other broker (generic file)** account in your Portfolio, then select it in the import dialog and choose a converted JSON or CSV file. Generic accounts accept only the Trade Sensei Execution Format; they do not need API credentials and do not support remote sync. Upload individual executions, not already aggregated trades. Imports use the same FIFO matching, option combination, split adjustment, and journal protection pipeline as native broker exports.
+
+Start with the [format reference](/help#generic-execution-format), then review [execution identity and safe re-imports](/help#generic-import-identity) and [preview and confirmation](/help#generic-import-preview).
+
+### Trade Sensei Execution Format v1 {#generic-execution-format}
+
+**JSON supports executions and splits; CSV supports executions only.**
+
+**Published format resources:** [JSON Schema](/api/v1/imports/formats/generic) and [CSV template](/api/v1/imports/formats/generic/template.csv). These endpoints require API authentication. The import dialog provides the template download for signed-in users.
+
+**JSON:** include `format: "tradesensei.executions"`, `version: "1.0"`, and a non-empty `executions` array. The optional `source` label is informational and never used for identity. Only major version 1 is supported.
+
+**CSV:** use UTF-8, a comma delimiter, and a header row. Empty cells mean absent values. Use a decimal point without thousands separators or currency symbols. Unknown fields or columns are rejected in both formats.
+
+Each fill requires `executed_at`, `symbol`, `asset_class`, `side`, `quantity`, `price`, and `currency`:
+- Timestamps must include `Z` or an explicit UTC offset; timestamps more than 24 hours in the future are rejected.
+- Asset classes are `EQUITY`, `OPTION`, `FUTURE`, `FOREX`, or `CRYPTO`; side is `BUY` or `SELL`. Quantity is positive and absolute, price is non-negative, and currency is a three-letter uppercase ISO 4217 code.
+- Optional `commission` is the non-negative total fee for one fill, defaulting to zero. JSON decimals may be numbers or strings; decimal strings help preserve precision during conversion.
+- Options require the underlying symbol, `multiplier`, and an `option` object with `strike`, `expiry`, and `right` (`C` or `P`). CSV uses `option_strike`, `option_expiry`, and `option_right`. The option object is forbidden for other asset classes.
+- Futures also require `multiplier`. Supply `contract_id` when available; without it, a futures symbol must include the contract month.
+- Optional `position_effect` is `OPEN`, `CLOSE`, or `CLOSE_OPEN`; omit it if uncertain.
+
+JSON can include `corporate_actions` with `type: "SPLIT"`, `symbol`, `date`, and a positive `ratio` (shares after / shares before). Generic splits never overwrite an existing split with a different ratio; conflicts are reported as warnings. Cash movements, dividends, interest, and transfers are not supported in v1.
+
+### Execution identity and safe re-imports {#generic-import-identity}
+
+**Prefer stable broker fill IDs; the first successful import locks the account's ID strategy.**
+
+If your broker provides stable per-fill IDs, put them in `external_id` on **every execution**. Each partial fill needs its own ID; fills from the same order may share an `order_id`. Duplicate external IDs within a file reject the whole file. IDs are scoped to the account, and re-uploading an existing ID does not replace its original execution.
+
+If stable fill IDs are unavailable, omit `external_id` from **every execution**. Trade Sensei uses a deterministic fingerprint and an occurrence number for otherwise identical partial fills. Do not invent IDs from spreadsheet row numbers. Re-importing the same file is safe, but overlapping exports with different numbers of identical fills can produce unexpected new-execution counts. Prefer non-overlapping ranges and check the preview carefully.
+
+The first successful import records either `external_id` or `fingerprint` as the account's strategy. Preview does not set it. Switching strategies is rejected with `id_strategy_mismatch`. Use another generic account for a separate history, or clear all trades to reset the strategy. Clearing trades is destructive and removes history and journal metadata; do not use it merely to bypass a warning.
+
+> ⚠️ **Watch out:** Never mix executions with and without external IDs in one file or reuse an order ID as a per-fill ID.
+
+### Preview and confirmation {#generic-import-preview}
+
+**Validate the whole file and review counts before explicitly confirming the import.**
+
+Select a generic account and a `.json` or `.csv` file, then preview it. Preview writes no executions, trades, splits, or account properties. Review the detected and recorded ID strategies, total/new/already-imported/suppressed execution counts, split conflicts, and warnings. Import only after explicit confirmation; confirmation is disabled for validation errors or an ID-strategy conflict.
+
+Validation is all-or-nothing. Errors identify `row`, `field`, `code`, and `message`, without echoing prices, quantities, or P&L. CSV rows start at 1 for the first data row (excluding the header); JSON execution indexes start at 0. At most 200 errors are returned. Fix the file and preview again.
+
+When converting with a spreadsheet, script, or AI assistant, preserve exact decimals, timezone offsets, contract identity, and order grouping. Remove sensitive account information before sharing exports externally, never invent IDs or missing data, and verify the converted fills against the original export. Include opening fills so FIFO can correctly match closing executions.
 
 ---
 
@@ -627,13 +708,33 @@ Trade Sensei supports importing trade history from Interactive Brokers (IBKR Fle
 
 **Model Context Protocol (MCP) lets you connect AI agents like Claude or Gemini directly to your Trade Sensei data.**
 
-MCP is a standard bridge between AI clients and application tools. In Trade Sensei, MCP lets your AI agent discover your metadata schema, search trades with advanced filters, bulk-enrich trade metadata, and create strategy playbooks through authenticated tool calls.
+MCP is a standard bridge between AI clients and application tools. In Trade Sensei, MCP lets your AI agent discover your metadata schema, search trades with advanced filters, bulk-enrich trade metadata, create strategy playbooks, read performance reports, and start a broker import. What each agent may do is up to you: every token has its own permissions.
 
 ### Personal Access Token (PAT) {#mcp-pat}
 
 **A PAT is a one-time-visible secret token required to authenticate MCP clients against your account.**
 
 Generate a PAT from Settings -> API & Tokens before connecting any MCP client. The raw token value is shown only once at creation time, so copy it to a secure vault immediately. If it is lost, revoke it and generate a new token.
+
+### Token Permissions and Accounts {#mcp-permissions}
+
+**Each token has its own permissions and sees all or only some of your accounts.**
+
+Pick a preset when you generate a token: "Read only", "Reports only", "Document trades", or "Document and change trades". You can also tick single permissions, for example "Start broker import", which is part of no preset. With "Edit" you can change permissions and accounts of a token anytime, and the agent keeps the same token.
+
+If you select single accounts, the agent sees only their trades, reports, and imports. Check-ins, playbooks, and tags belong to no account and are not limited.
+
+With "Reports only" the agent gets key figures per month, symbol, and asset class, but no single trades, journals, or notes.
+
+### Changing Trades via MCP {#mcp-trade-editing}
+
+**An agent can close trades and correct their legs, if you allow it.**
+
+With the permission "Change trades" an agent can close a trade and correct a leg. You can add it to an existing token with "Edit" under Settings -> API & Tokens. Many MCP clients let you decide per tool, so you can approve each change and let the agent document trades without asking.
+
+Typical case: you bought back the short leg of a spread and leave the worthless long leg open at the broker. The agent takes the imported buyback into the spread and books out the long leg at 0, so the trade is closed with its complete P&L. No order is placed.
+
+Every change is shown as a preview first and is only stored after a confirmation. Later imports do not overwrite it, except a "fresh start" import, which rebuilds the whole account.
 
 ### AI Prompt Examples {#mcp-ai-prompts}
 
@@ -671,4 +772,4 @@ Analyze my Max Drawdown periods over the last 90 days. Were there any correlatio
 
 ---
 
-*Generated: 2026-05-16T16:26:00.648Z*
+*Generated: 2027-01-01T19:24:05.193Z*

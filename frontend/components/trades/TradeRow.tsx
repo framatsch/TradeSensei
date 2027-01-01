@@ -25,6 +25,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { ArrowUp, ArrowDown, Split } from "lucide-react";
 import type { Trade } from "@/lib/types";
+import { NetPrice } from "@/components/trades/NetPrice";
 import { TaxonomyBadge } from "@/components/trades/TaxonomyBadge";
 import { QuickNoteInput } from "@/components/notes/QuickNoteInput";
 import useFeatureFlag from "@/hooks/useFeatureFlag";
@@ -92,6 +93,7 @@ export function TradeRow({ trade, isSelected = false, onSelect }: Props) {
   const notesCount = trade.trade_notes?.length ?? 0;
   const hasNotes = notesCount > 0;
   const [showQuickNote, setShowQuickNote] = useState(false);
+  const hasNetPrice = trade.combo_units != null;
 
   return (
     <>
@@ -150,16 +152,16 @@ export function TradeRow({ trade, isSelected = false, onSelect }: Props) {
         {trade.is_combo ? "COMBO" : trade.asset_class}
       </td>
       <td className="px-4 py-3 text-sm text-muted-foreground font-mono">
-        {formatQuantity(trade.quantity)}
+        {formatQuantity(trade.combo_units ?? trade.quantity)}
       </td>
       <td className="px-4 py-3 text-sm text-muted-foreground">
         {trade.account_name ?? <span className="text-muted-foreground">—</span>}
       </td>
       <td className="px-4 py-3 text-sm text-muted-foreground font-mono">
-        {formatPrice(trade.entry_price)}
+        {hasNetPrice ? <NetPrice value={trade.net_entry_price} /> : formatPrice(trade.entry_price)}
       </td>
       <td className="px-4 py-3 text-sm text-muted-foreground font-mono">
-        {formatPrice(trade.exit_price)}
+        {hasNetPrice ? <NetPrice value={trade.net_exit_price} /> : formatPrice(trade.exit_price)}
       </td>
       <td className="px-4 py-3 text-sm font-mono">{formatPnl(trade.pnl)}</td>
       <td className="px-4 py-3 text-sm text-muted-foreground font-mono">

@@ -102,6 +102,8 @@ Updates playbook metadata and can optionally assign taxonomy tags in the same ca
 
 Loads a single trade by ID, including core fields, the journal, taxonomy/annotation assignments, image reference count and filenames (no binary content), and embedded quick notes.
 
+An option spread (`is_combo`) has no `entry_price`, `exit_price` or `quantity`. It returns `combo_units` (number of spreads), `net_entry_price` and `net_exit_price` per spread instead. A positive net price is a credit, a negative one a debit. `net_exit_price` is null while the spread is open, and all three are null for combos that hold anything but options.
+
 | Param | Type | Required | Description |
 |---|---|---|---|
 | `trade_id` | uuid | yes | Trade ID (must be owned by the caller). |

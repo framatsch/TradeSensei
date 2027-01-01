@@ -75,6 +75,8 @@ Alle Tokens sind eigenständig für beide Modi kalibriert und erfüllen WCAG AA 
 | **Caution · Badge Bg** | `--caution-bg` | `#FFF7ED` | `rgba(245, 158, 11, 0.09)` | Hintergrund für Warn-Badges |
 | **Caution · Badge Border** | `--caution-border` | `#D97706` *(dashed)* | `#F59E0B` *(dashed)* | **Immer `1px dashed`** + `⚠`-Icon zur klaren Trennung von UI-Selektion |
 
+**Ausnahme Netto-Preis je Spread:** Der Netto-Preis in Trade-Liste, Trade-Karte und Execution Summary (`$0.67 Cr`, `$0.73 Db`) bleibt in neutraler Textfarbe, auch bei einem Credit. Neben der P&L-Spalte würde ein grüner Credit wie ein Gewinn aussehen.
+
 ---
 
 ## 3. Typografie & Zahlen-Präzision

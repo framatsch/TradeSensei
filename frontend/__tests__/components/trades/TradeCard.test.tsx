@@ -225,4 +225,15 @@ describe("TradeCard", () => {
     expect(onSelect).toHaveBeenCalledWith(trade.id, true);
     expect(mockNavigate).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["closed spread", { combo_units: 1, net_entry_price: "0.67", net_exit_price: "-0.73" }, "1 @ $0.67 Crcredit → $0.73 Dbdebit"],
+    ["open spread", { combo_units: 2, net_entry_price: "0.33", net_exit_price: null }, "2 @ $0.33 Crcredit → —"],
+    ["expired spread", { combo_units: 1, net_entry_price: "1.9", net_exit_price: "0" }, "1 @ $1.90 Crcredit → $0.00"],
+    ["covered call", { combo_units: null, net_entry_price: null, net_exit_price: null }, "— @ — → —"],
+  ])("shows the price line of a %s", (_name, prices, expected) => {
+    render(<TradeCard trade={{ ...trade, is_combo: true, asset_class: null, quantity: null, entry_price: null, exit_price: null, ...prices }} />);
+
+    expect(screen.getByText((_text, element) => element?.tagName === "P" && element.textContent === expected)).toBeInTheDocument();
+  });
 });
