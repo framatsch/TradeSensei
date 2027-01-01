@@ -73,6 +73,7 @@ frontend/playwright-report/
 
 # OpenCode state
 .opencode/index
+.opencode/package-lock.json
 .omo/
 .engram/
 .serena/

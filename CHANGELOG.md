@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - [backend] Overview and reporting no longer fail with "Include Open" when the portfolio has open trades. Their figures count closed trades only, so open trades do not lower the win rate either.
 
+### Security
+- [frontend] Vulnerable transitive packages (`cross-spawn`, `js-yaml`, `semver`, `postcss-selector-parser`, `ws`) are raised to patched versions. Where a parent package pins an old version, `overrides` in `package.json` lift it.
+
 ## [1.30.0] - 2026-12-30
 
 ### Changed

@@ -63,5 +63,17 @@
     "postcss": "^8",
     "tailwindcss": "^3.4.1",
     "typescript": "^5"
+  },
+  "overrides": {
+    "@hey-api/json-schema-ref-parser": {
+      "js-yaml": "^4.3.3"
+    },
+    "@hey-api/shared": {
+      "semver": "^7.8.6"
+    },
+    "@tailwindcss/typography": {
+      "postcss-selector-parser": "^6.1.6"
+    },
+    "cross-spawn": "^7.1.2"
   }
 }
